@@ -488,7 +488,13 @@ object PyLocalProxyServer {
                 Log.w(TAG, "代理目标 DNS 解析失败，拒绝：$host")
                 return false
             }
-        return addrs.none { isNonPublicIp(it) }
+        // GPT 三轮备注：解析成功但命中非公网地址时也记一条，否则拦截是静默的。
+        val blocked = addrs.firstOrNull { isNonPublicIp(it) }
+        if (blocked != null) {
+            Log.w(TAG, "拒绝代理目标（非公网地址）：$host -> ${blocked.hostAddress}")
+            return false
+        }
+        return true
     }
 
     /** 任一谓词命中即非公网；另补 isSiteLocalAddress 不认的 ULA 与 CGNAT。 */
