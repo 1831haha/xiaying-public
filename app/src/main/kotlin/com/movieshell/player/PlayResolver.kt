@@ -29,6 +29,7 @@ import com.movieshell.data.source.ParseProgressBus
 import com.movieshell.data.source.PlayRoute
 import com.movieshell.data.source.PlayRouting
 import com.movieshell.domain.model.RawPlay
+import com.movieshell.data.source.PyLocalProxyServer
 import com.movieshell.data.source.SniffConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -54,7 +55,24 @@ suspend fun resolvePlayUrl(
     if (MagnetPlayer.isMagnet(episode.url)) return episode.url
     val flag = episode.flag.ifBlank { "" }
     val epUrl = episode.url
-    return normalizeResolvedPlayUrl(resolvePlayUrlRaw(context, subSite, flag, epUrl, quiet))
+    val resolved = normalizeResolvedPlayUrl(resolvePlayUrlRaw(context, subSite, flag, epUrl, quiet))
+    if (resolved.isBlank()) return ""
+    // GPT 二轮 R4（TA 二轮同证）：开关关时不在播放器里走代理地址——直通
+    // 模式的 302 是在 HTTP 层内部跟随的，外层 AdFilteringDataSource 只看到
+    // 带 xyproxy=1 的原地址、直接透传，壳子自己的去广告等于没开。关开关
+    // 时先把代理地址还原成直链再播，与 1.5.1 的行为一致（直链 + 壳子过滤）。
+    // 服务端的直通分支保留作兜底（不经解析的重播/重试路径）。
+    // 代理地址只由 PY 规则的 playerContent 产出，而一切解析出口都在这里，
+    // 直播台地址是直链、历史记录落库时已 unwrap，所以这里是唯一需要还原的点。
+    SniffConfig.ensureLoaded(context)
+    if (SniffConfig.pyLocalProxyEnabled) return resolved
+    val play = PyLocalProxyServer.unwrap(resolved)
+    if (play != resolved) {
+        // 规则把 Referer 等头存在了代理地址名下；还原成直链后头也要跟着
+        // 搬家——播放器按直链 take 头，搬晚了就查不到、防盗链的站会 403。
+        SniffPlayHeaders.peek(resolved).takeIf { it.isNotEmpty() }?.let { SniffPlayHeaders.put(play, it) }
+    }
+    return play
 }
 
 /** v0.294.2：原 resolvePlayUrl 主体；出口统一经 [normalizeResolvedPlayUrl] 剥「集名$」前缀。 */

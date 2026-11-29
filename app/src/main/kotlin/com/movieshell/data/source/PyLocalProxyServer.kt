@@ -30,7 +30,8 @@ import kotlinx.serialization.json.jsonObject
  *   到进程结束；bind 失败不抛，调用方注入空串、规则走直链降级。
  *   开关关时服务进直通模式（只验 token、不调桥，直接 302 回直链），
  *   不推空串——推空串会让规则拼出 "&url=https://…" 被白名单拒绝，
- *   等于回到 1.5.1 的病态（TA 复审 M13）。
+ *   等于回到 1.5.1 的病态（TA 复审 M13）。直通只是兜底：关开关时
+ *   真正走壳子过滤的是解析出口的 unwrap（PlayResolver.resolvePlayUrl）。
  * - 规则身份用随机 sid（桥侧发，见 pyspider_bridge._proxy_sids），
  *   不拼规则路径（中文、+、& 会把缓存键搞丢）；请求再带每进程随机
  *   token（query 参数，常量时间比较，不写日志），防本机其它应用蹭用。
@@ -84,9 +85,12 @@ object PyLocalProxyServer {
 
     /**
      * TA 复审 M13：开关关 ≠ 不注入。关掉时规则照旧拼出代理地址，服务
-     * 改走直通模式——只验 token、不调桥，直接 302 回原始直链，播放器
-     * 播的就是直链（壳子自己的 AdFiltering 仍会对直链过滤）。开关只
+     * 改走直通模式——只验 token、不调桥，直接 302 回原始直链。开关只
      * 决定“规则去广告与否”，不决定服务起不起、基址推不推。
+     * 注意直通不是完整的“关”：302 在 HTTP 层内部跟随，外层
+     * AdFiltering 只看到带 xyproxy=1 的原地址、会直接透传——关开关时
+     * 真正走壳子过滤的是解析出口的 unwrap（PlayResolver.resolvePlayUrl），
+     * 直通分支只是不经解析的重播/重试路径的兜底。
      */
     @Volatile
     private var passThrough = false
@@ -118,6 +122,20 @@ object PyLocalProxyServer {
         }
         if (rawTarget.isBlank()) return url
         return decodeTargetOnce(rawTarget) ?: url
+    }
+
+    /**
+     * 打日志用的地址：先 unwrap；unwrap 没变化且仍是代理地址时只打 host，
+     * 不把 token 打进日志（TA 二轮 P2：unwrap 失败分支会漏 token）。
+     */
+    fun logUrl(url: String): String {
+        val unwrapped = unwrap(url)
+        if (unwrapped != url) return unwrapped
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url
+        val host = uri.host?.lowercase() ?: return url
+        return if ((host == "127.0.0.1" || host == "::1" || host == "localhost") &&
+            (uri.path ?: "/") == "/proxy"
+        ) "本机代理地址" else url
     }
 
     /**
@@ -196,7 +214,16 @@ object PyLocalProxyServer {
             ?: return text(NanoHTTPD.Response.Status.BAD_REQUEST, "bad url")
         // TA 复审 M13 直通模式：开关关时不调桥，直接 302 回直链。
         // token 照验（不做开放重定向）；不取流就不用验目标、不用占槽。
+        // GPT 二轮 R4 附带：直通也不做开放重定向——只认 http(s) 目标。
+        // 注意：直通的 302 在 HTTP 层内部跟随，外层 AdFiltering 只看到带
+        // xyproxy=1 的原地址、会直接透传——所以开关关时真正走壳子过滤
+        // 的是解析出口的 unwrap（PlayResolver.resolvePlayUrl），这里只是
+        // 不经解析的重播/重试路径的兜底。
         if (passThrough) {
+            val scheme = runCatching { URI(target).scheme?.lowercase() }.getOrNull()
+            if (scheme != "http" && scheme != "https") {
+                return text(NanoHTTPD.Response.Status.BAD_REQUEST, "bad url")
+            }
             redirectCount.incrementAndGet()
             return redirect302(target)
         }
@@ -237,18 +264,21 @@ object PyLocalProxyServer {
                 // TVBox 约定：code=2 → 302 带 header 字典；code=3 → 302 到 data。
                 // data 为空是规则写错了，仍回原始直链，不给播放器一个空 Location。
                 // GPT 复审 F3：Location 必须过目标检查、且不能指回本代理（自循环）。
+                // GPT 二轮 R2：相对 Location 先 resolve 成绝对地址再校验、再回。
                 val location = body.toString(Charsets.UTF_8).ifBlank { target }
-                if (!isRedirectTargetAllowed(location)) {
+                val allowed = resolveRedirectTarget(location, target)
+                if (allowed == null) {
                     errorCount.incrementAndGet()
                     Log.w(TAG, "拒绝非法重定向目标 host=${hostOf(location)}，302 回直链")
                     redirectCount.incrementAndGet()
                     return redirect302(target)
                 }
                 redirectCount.incrementAndGet()
-                return redirect302(location, headers.takeIf { result.code == 2 })
+                return redirect302(allowed, headers.takeIf { result.code == 2 })
             }
             result.status in 200..299 -> {
                 if (body.size > MAX_BODY_BYTES) {
+                    errorCount.incrementAndGet()
                     redirectCount.incrementAndGet()
                     return redirect302(target)
                 }
@@ -262,10 +292,14 @@ object PyLocalProxyServer {
             result.status in 300..399 -> {
                 // 规则自己回的 3xx：带 Location 就原样透传，否则回直链。
                 // GPT 复审 F3 同类：自带 Location 也要过目标检查。
+                // GPT 二轮 R2：相对 Location 先 resolve 成绝对地址，
+                // 透传时把 Location 头也改写成绝对地址（原样回相对地址，
+                // 播放器会按本代理 /proxy 去解，走到错误路径）。
                 val location = headers.entries
                     .firstOrNull { it.key.equals("Location", ignoreCase = true) }?.value
                 if (location != null) {
-                    if (!isRedirectTargetAllowed(location)) {
+                    val allowed = resolveRedirectTarget(location, target)
+                    if (allowed == null) {
                         errorCount.incrementAndGet()
                         Log.w(TAG, "拒绝规则自带 3xx 非法 Location host=${hostOf(location)}，302 回直链")
                         redirectCount.incrementAndGet()
@@ -278,7 +312,10 @@ object PyLocalProxyServer {
                         status, result.mime.ifBlank { NanoHTTPD.MIME_PLAINTEXT },
                         ByteArrayInputStream(body), body.size.toLong(),
                     )
-                    headers.forEach { (k, v) -> r.addHeader(k, v) }
+                    headers.forEach { (k, v) ->
+                        if (k.equals("Location", ignoreCase = true)) r.addHeader(k, allowed)
+                        else r.addHeader(k, v)
+                    }
                     return r
                 }
                 redirectCount.incrementAndGet()
@@ -286,6 +323,7 @@ object PyLocalProxyServer {
             }
             else -> {
                 // 4xx/5xx/413：失败一律回直链（M9），不把代理的失败变成播不了。
+                errorCount.incrementAndGet()
                 redirectCount.incrementAndGet()
                 return redirect302(target)
             }
@@ -306,6 +344,7 @@ object PyLocalProxyServer {
                 NanoHTTPD.Response.Status.RANGE_NOT_SATISFIABLE, NanoHTTPD.MIME_PLAINTEXT, "",
             )
             r.addHeader("Content-Range", "bytes */${body.size}")
+            copySafeHeaders(r, headers)
             return r
         }
         val range = MagnetStreamLogic.parseRange(rangeHeader, body.size.toLong())
@@ -406,14 +445,25 @@ object PyLocalProxyServer {
     }
 
     /** code=2/3 与规则自带 3xx 的 Location 必须过同一道目标检查，且绝不能指回本代理（自循环）。 */
-    private fun isRedirectTargetAllowed(location: String): Boolean {
-        if (!isAllowedTarget(location)) return false
-        val uri = runCatching { URI(location) }.getOrNull() ?: return false
-        val host = uri.host?.lowercase() ?: return false
+
+    /**
+     * GPT 二轮 R2：相对 Location 先按原始目标地址 resolve 成绝对地址再校验——
+     * 直接拒掉会把 CDN/代理回的合法相对跳转也断掉（回落 302 直链丢去广告）。
+     * 注意返回的是 resolve 后的绝对地址：原样回相对 Location 的话，播放器
+     * 会按请求地址（本代理 /proxy）去解，走到错误路径。非法返回 null，
+     * 调用方 302 回直链。
+     */
+    private fun resolveRedirectTarget(location: String, base: String): String? {
+        val resolved = runCatching { URI(base).resolve(location) }.getOrNull() ?: return null
+        val absolute = resolved.toString()
+        if (!isAllowedTarget(absolute)) return null
+        val host = resolved.host?.lowercase() ?: return null
         val port = server?.listeningPort ?: -1
         val isLoopbackHost = host == "127.0.0.1" || host == "::1" || host == "localhost"
-        return !(isLoopbackHost && port > 0 && uri.port == port &&
-            (uri.path ?: "/") == "/proxy")
+        if (isLoopbackHost && port > 0 && resolved.port == port &&
+            (resolved.path ?: "/") == "/proxy"
+        ) return null
+        return absolute
     }
 
     /**
@@ -430,9 +480,14 @@ object PyLocalProxyServer {
         if (scheme != "http" && scheme != "https") return false
         val host = uri.host?.lowercase() ?: return false
         if (host == "localhost" || host.endsWith(".localhost")) return false
-        // getAllByName 对字面 IP 不查 DNS；域名返回全部 A/AAAA。
+        // GPT 二轮 R1：DNS 解析失败必须拒绝，不能放行——放行等于把安全检查
+        // 交给规则自己的客户端二次解析，第二次解析到私网就绕过去了。
+        // 解析失败（DNS 故障）与解析到私网（命中拦截）分开记。
         val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
-            ?: return true
+            ?: run {
+                Log.w(TAG, "代理目标 DNS 解析失败，拒绝：$host")
+                return false
+            }
         return addrs.none { isNonPublicIp(it) }
     }
 

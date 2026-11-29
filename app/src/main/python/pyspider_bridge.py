@@ -464,14 +464,19 @@ def proxy_video(sid, target_url):
         # 会把榴莲的每一次代理取流都判错、302 回直链丢去广告）。
         if not isinstance(result, (list, tuple)) or len(result) not in (3, 4, 5):
             return [0, "", b"", "{}", 0]
-        try:
-            status = int(result[0])
-        except Exception:
+        # GPT 二轮 R3：status/code 必须是真 int，不许 int() 静默纠正——
+        # "2"、2.9、True 以前都会被转成合法值。type(x) is int 天然排除
+        # bool（bool 是 int 的子类，但 type(True) 是 bool）。
+        if type(result[0]) is not int:
             return [0, "", b"", "{}", 0]
+        status = result[0]
         if status < 100 or status > 599:
             return [0, "", b"", "{}", 0]
         mime = result[1]
-        if not isinstance(mime, str) or not mime:
+        # TA 二轮：mime 只要求是 str，空串允许——code=2/3 时 mime 本来就没
+        # 意义，规则常写 [302, "", url, {}, 3]；[200, 缺 Content-Type, body]
+        # 也真实存在；Kotlin 侧空串已回落 application/octet-stream。
+        if not isinstance(mime, str):
             return [0, "", b"", "{}", 0]
         data = result[2]
         if isinstance(data, str):
@@ -484,13 +489,16 @@ def proxy_video(sid, target_url):
         if len(result) >= 4:
             if not isinstance(result[3], dict):
                 return [0, "", b"", "{}", 0]
-            headers = {str(k): str(v) for k, v in result[3].items()}
+            # GPT 二轮 R3：headers 键值都必须是 str，不许 str() 静默纠正。
+            if any(not isinstance(k, str) or not isinstance(v, str)
+                   for k, v in result[3].items()):
+                return [0, "", b"", "{}", 0]
+            headers = dict(result[3])
         code = 0
         if len(result) >= 5:
-            try:
-                code = int(result[4])
-            except Exception:
+            if type(result[4]) is not int:
                 return [0, "", b"", "{}", 0]
+            code = result[4]
             if code not in (0, 2, 3):
                 return [0, "", b"", "{}", 0]
         # code=2/3：data 就是要 302 到的地址，空串等于没目标，直接判错。

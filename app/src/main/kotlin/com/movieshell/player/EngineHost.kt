@@ -222,7 +222,7 @@ object EngineHost {
             MagnetRemote.cancelAsync(context)
         }
         if (!isPlayableUrl(url)) {
-            LogBus.w("Play", "播放地址非法，已拒绝：${PyLocalProxyServer.unwrap(url).take(80)}")
+            LogBus.w("Play", "播放地址非法，已拒绝：${PyLocalProxyServer.logUrl(url).take(80)}")
             // v0.106.0：NBY-XMYAES 这类源返回的加密/自定义 scheme 串解不了也播不了，
             // 别只说"无效"让用户懵——说清楚是"该源返回的地址格式暂不支持"
             val msg = if (url.isBlank()) "未获取到播放地址"
