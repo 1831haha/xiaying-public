@@ -5,6 +5,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import com.movieshell.core.log.LogBus
+import com.movieshell.data.source.PyLocalProxyServer
 import java.io.ByteArrayInputStream
 
 /**
@@ -41,6 +42,12 @@ class AdFilteringDataSource(
         // v0.294.7：除 .m3u8 后缀外，再认 Content-Type（mpegurl 各变体）与起播前识别结果——
         // 无后缀 m3u8 也能去广告。分片（video/mp2t 等）不会命中。
         val isPlaylist = isPlaylistRequest(url, upstream.responseHeaders)
+
+        // 1.5.2：本机代理已清洗过的清单（URL 带 xyproxy=1）直接透传，不再二次过滤——
+        // 否则代理里滤掉的广告段会被二次判定、甚至误删正片。
+        if (dataSpec.uri.getQueryParameter(PyLocalProxyServer.PROXY_MARKER) == "1") {
+            return length
+        }
 
         // 只处理播放列表；分片直接透传；总开关关闭时整体透传
         if (!isPlaylist || length == 0L || !enabledProvider()) {

@@ -46,6 +46,12 @@ except ImportError:
     _ENV = 'T4'
     _log = print
 
+# 1.5.2：侠影内置 PY 本机代理基址（Kotlin 侧 PyLocalProxyServer 经
+# pyspider_bridge.set_local_proxy_base 注入）。模块级变量、每次现读，
+# 绝不能在 __init__ 里缓存进实例（实例是单例、可能早于服务创建）。
+# 形如 http://127.0.0.1:<端口>/proxy?token=<token>。
+_LOCAL_PROXY_BASE = ''
+
 # 关闭警告
 warnings.filterwarnings("ignore")
 requests.packages.urllib3.disable_warnings()
@@ -134,6 +140,16 @@ class BaseSpider:
         获取本地代理地址
         @return:
         """
+        # 1.5.2：注入判断写在 ENV 分支之前——Chaquopy 下 ENV 可能是
+        # 空串（子类 __init__ 不调 super().__init__）或 T4，任一分支
+        # 先命中都会返回空串。规则再拼 &url=，最终形如
+        # http://127.0.0.1:<端口>/proxy?token=<token>&do=py&sid=<sid>&xyproxy=1&url=<目标>
+        base = globals().get('_LOCAL_PROXY_BASE') or ''
+        if base:
+            sid = getattr(self, '_proxy_sid', '') or ''
+            if sid:
+                return base + '&do=py&sid=' + sid + '&xyproxy=1'
+            return base + '&do=py&xyproxy=1'
         if self.ENV.lower() == 't3':
             # return getProxy(True)
             return PyUtil.getProxy(flag)

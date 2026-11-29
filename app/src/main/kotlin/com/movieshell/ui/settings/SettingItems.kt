@@ -53,6 +53,7 @@ import com.movieshell.data.ai.LlmClient
 import com.movieshell.data.download.DownloadManager
 import com.movieshell.data.download.FollowCheckWorker
 import com.movieshell.data.download.SubRefreshWorker
+import com.movieshell.data.source.ChaquopyEngine
 import com.movieshell.data.source.PluginMarket
 import com.movieshell.data.source.SniffConfig
 import com.movieshell.data.source.TmdbClient
@@ -618,6 +619,36 @@ private fun settingRowContent(
                         onCheckedChange = {
                             SniffConfig.update(context, adFilter = it)
                             adFilterOn = it
+                        },
+                    )
+                },
+            )
+        }
+        SettingsLayoutStore.ITEM_PY_LOCAL_PROXY -> {
+            // 1.5.2：PY 源本机代理灰度开关（SniffConfig.pyLocalProxyEnabled，默认开；
+            // 关了 getProxyUrl 回空串，规则走直链；在播的代理流不受影响）
+            var pyProxyOn by remember { mutableStateOf(SniffConfig.pyLocalProxyEnabled) }
+            LaunchedEffect(Unit) {
+                SniffConfig.ensureLoaded(context)
+                pyProxyOn = SniffConfig.pyLocalProxyEnabled
+            }
+            SettingRowContent(
+                icon = Icons.Outlined.Public,
+                title = "PY 源本机代理",
+                subtitle = if (pyProxyOn) "开 · PY 源播放经本机代理去广告" else "关 · PY 源直接播（可能带广告）",
+                onClick = {
+                    val next = !pyProxyOn
+                    SniffConfig.update(context, pyLocalProxy = next)
+                    ChaquopyEngine.refreshPyLocalProxyInjection()
+                    pyProxyOn = next
+                },
+                trailing = {
+                    AppSwitch(
+                        checked = pyProxyOn,
+                        onCheckedChange = {
+                            SniffConfig.update(context, pyLocalProxy = it)
+                            ChaquopyEngine.refreshPyLocalProxyInjection()
+                            pyProxyOn = it
                         },
                     )
                 },

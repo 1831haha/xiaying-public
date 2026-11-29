@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.movieshell.core.log.LogBus
@@ -53,6 +54,9 @@ object ChaquopyEngine : PyEngine {
      * 不是源本身没数据。代价不变：后台 Python 仍停不掉，见下方注释。
      */
     private const val PY_TIMEOUT_MS = 25_000L
+
+    /** 1.5.2：本机代理取流超时（TA M7：localProxy 8–10 秒，超时 302 回直链）。 */
+    private const val PROXY_VIDEO_TIMEOUT_MS = 10_000L
 
     /** v0.203.0：yt-dlp 通用解析超时（首次 import 全量提取器约 1–2 秒 + 取页，15 秒偏紧）。 */
     private const val YT_TIMEOUT_MS = 30_000L
@@ -168,6 +172,17 @@ object ChaquopyEngine : PyEngine {
     @Volatile
     private var pendingPyProxyUrl: String? = null
 
+    /**
+     * 1.5.2：PY 本机代理基址待注入值（setPyProxy 的 pendingPyProxyUrl 同款套路）。
+     * python() 每次拿解释器前按开关重算（服务未起就现起，失败即空串），
+     * 变化时才调桥 set_local_proxy_base 重推，幂等。
+     */
+    @Volatile
+    private var pendingLocalProxyBase: String? = null
+
+    @Volatile
+    private var pushedLocalProxyBase: String? = null
+
     fun setPyProxy(proxyUrl: String?) {
         pendingPyProxyUrl = proxyUrl
         if (!Python.isStarted()) return
@@ -175,6 +190,31 @@ object ChaquopyEngine : PyEngine {
             python().getModule("pyspider_bridge")
                 ?.callAttr("set_clash_proxy", proxyUrl ?: "")
         }.onFailure { Log.w(TAG, "推 PY 代理状态失败", it) }
+    }
+
+    /**
+     * 1.5.2：设置页灰度开关回调（SniffConfig.update 之后调）。只失效已推送
+     * 标记，不停服务——关：下次 python() 把基址清掉，规则走直链；在播的
+     * 代理流不受影响。开：下次 python() 现起服务并重推基址。
+     * 解释器已启动时立刻重推一次。
+     */
+    fun refreshPyLocalProxyInjection() {
+        pushedLocalProxyBase = null
+        if (Python.isStarted()) {
+            runCatching { python() }.onFailure {
+                Log.w(TAG, "切换 PY 本机代理开关后重推基址失败", it)
+            }
+        }
+    }
+
+    /** 1.5.2：按开关重算待注入基址（python() 的前置点，见 python()）。 */
+    private fun ensureLocalProxyInjectedBeforeStart(ctx: Context) {
+        SniffConfig.ensureLoaded(ctx)
+        pendingLocalProxyBase = if (!SniffConfig.pyLocalProxyEnabled) {
+            ""
+        } else {
+            PyLocalProxyServer.ensureStarted() ?: ""
+        }
     }
 
     fun init(context: Context) {
@@ -197,6 +237,8 @@ object ChaquopyEngine : PyEngine {
     private fun python(): Python {
         val ctx = appContext
             ?: throw IllegalStateException("ChaquopyEngine.init() 尚未调用")
+        // 1.5.2：本机代理服务随 PY 引擎首次使用启动，基址注入在解释器启动之前算好。
+        ensureLocalProxyInjectedBeforeStart(ctx)
         val justStarted = !Python.isStarted()
         if (justStarted) {
             Log.i(TAG, "首次启动 Python 解释器（约 1-2 秒）…")
@@ -212,6 +254,14 @@ object ChaquopyEngine : PyEngine {
                     py.getModule("pyspider_bridge")?.callAttr("set_clash_proxy", url)
                 }.onFailure { Log.w(TAG, "启动时应用 PY 代理状态失败", it) }
             }
+        }
+        // 1.5.2：基址变了才重推（开关切换、服务刚起），不变不重复调桥。
+        val base = pendingLocalProxyBase
+        if (base != null && base != pushedLocalProxyBase) {
+            runCatching {
+                py.getModule("pyspider_bridge")?.callAttr("set_local_proxy_base", base)
+            }.onSuccess { pushedLocalProxyBase = base }
+                .onFailure { Log.w(TAG, "应用 PY 本机代理基址失败", it) }
         }
         ensureLibsPath(py, ctx)
         envSelfCheck(py, ctx)
@@ -385,6 +435,71 @@ object ChaquopyEngine : PyEngine {
                 (data["contentType"] as? JsonPrimitive)?.contentOrNull,
             )
         }.getOrNull()
+    }
+
+    /**
+     * 1.5.2：本机代理取流——调桥 proxy_video，字节直传（不走 JSON）。
+     *
+     * 与 callBridge 共用池毒化检查、pyCallScope（固定 4 线程）与
+     * runningCalls 登记，只把 25 秒超时换成 10 秒、把 String 结果换成
+     * PyObject 列表 [status, mime, data(bytes), headers_json, code]。
+     * 失败（毒化/超时/抛错/解析失败）一律回 null，服务层按 M9 回 302 直链。
+     * data 经 toJava(byte[]) 直传——Chaquopy 17 支持 bytes ↔ byte[]；
+     * 万一转换不支持，解析失败记一条可辨日志，不抛、不让播放器拿到半截数据。
+     */
+    data class ProxyVideoResult(
+        val status: Int,
+        val mime: String,
+        val body: ByteArray,
+        val headersJson: String,
+        val code: Int,
+    )
+
+    suspend fun fetchProxyVideo(sid: String, targetUrl: String): ProxyVideoResult? {
+        if (poolPoisoned() && !waitForPoolRecovery()) {
+            Log.w(TAG, "proxy_video 被拒（PY 池已卡死）")
+            return null
+        }
+        val callId = callSeq.incrementAndGet()
+        val deferred = pyCallScope.async {
+            runningCalls[callId] = RunningPyCall("", "proxy_video", SystemClock.elapsedRealtime())
+            pyRunning.incrementAndGet()
+            try {
+                val mod = python().getModule("pyspider_bridge")
+                mod.callAttr("proxy_video", sid, targetUrl)
+            } finally {
+                runningCalls.remove(callId)
+                pyRunning.decrementAndGet()
+                if (runningCalls.size < PY_MAX_CONCURRENCY) poolStuckNotified = false
+            }
+        }
+        val raw = try {
+            withTimeoutOrNull(PROXY_VIDEO_TIMEOUT_MS) { deferred.await() }
+        } catch (e: CancellationException) {
+            deferred.cancel()
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "proxy_video 桥调用失败", e)
+            null
+        } ?: run {
+            deferred.cancel()
+            Log.w(TAG, "proxy_video 超时（10 秒），回 302 直链")
+            return null
+        }
+        return runCatching { parseProxyVideoResult(raw) }
+            .onFailure { Log.w(TAG, "proxy_video 结果解析失败（bytes→byte[] 转换可能不支持）", it) }
+            .getOrNull()
+    }
+
+    private fun parseProxyVideoResult(raw: PyObject): ProxyVideoResult? {
+        val items = raw.asList()
+        if (items.size < 5) return null
+        val status = items[0].toInt()
+        val mime = items[1].toJava(String::class.java) ?: ""
+        val body = items[2].toJava(ByteArray::class.java) ?: return null
+        val headersJson = items[3].toJava(String::class.java) ?: "{}"
+        val code = items[4].toInt()
+        return ProxyVideoResult(status, mime, body, headersJson, code)
     }
 
     /** v0.64.0：清掉指定规则文件的桥缓存。 */

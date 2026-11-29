@@ -15,13 +15,26 @@ import importlib.util
 import inspect
 import json
 import re
+import secrets
 import sys
+import threading
 import traceback
 import types
 import zipfile
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 _spiders = {}
+
+# 1.5.2：PY 本机代理 sid 注册表：sid -> (rule_path, spider 实例或 None)。
+# 与 _spiders 分开、reset()/reset_zip() 不清——否则规则热更新会把正在播的
+# 流打断成 404；实例没了按 rule_path 重建（下次调用再按路径重新加载）。
+_proxy_sids = {}
+
+# 1.5.2：单次代理响应上限（字节），超限回 413，不让一个超大文件撑爆内存。
+_PROXY_MAX_BYTES = 16 * 1024 * 1024
+
+# 1.5.2：实例锁取不到时的兜底锁（正常走实例自己的 _proxy_lock）。
+_proxy_fallback_lock = threading.RLock()
 
 # v0.27.5 编码识别：HTTP header 声明优先（浏览器同策略），检测只做 fallback。
 # 背景：黄果_v18.py 第 392 行 `_fetch_html` 用 `resp.apparent_encoding` 解码，
@@ -108,6 +121,20 @@ def set_clash_proxy(url):
         _CLASH_PROXY_URL = ""
 
 
+def set_local_proxy_base(base):
+    """1.5.2：Kotlin 侧调：注入/清空本机代理基址（base.spider._LOCAL_PROXY_BASE）。
+
+    base 为 "http://127.0.0.1:<端口>/proxy?token=<token>"，空串/None 即关。
+    注入幂等；base.spider 未 import 时先 import。
+    """
+    try:
+        import base.spider as _bs
+        _bs._LOCAL_PROXY_BASE = base or ""
+    except Exception:
+        pass
+    return _to_json({"ok": True})
+
+
 def _install_resp_sniffer():
     try:
         import requests.adapters
@@ -190,6 +217,16 @@ def _instantiate_spider(module, rule_path):
     inst = spider_cls()
     try:
         inst.init("")
+    except Exception:
+        pass
+    # 1.5.2：给实例发随机代理 sid（只挂实例上，不碰规则文件），供
+    # getProxyUrl 拼进代理地址；同实例 localProxy 调加 RLock（规则里
+    # self._cache/属性非线程安全）。sid 注册表与 _spiders 分开，reset 不清。
+    try:
+        sid = secrets.token_urlsafe(16)
+        inst._proxy_sid = sid
+        inst._proxy_lock = threading.RLock()
+        _proxy_sids[sid] = (rule_path, inst)
     except Exception:
         pass
     return inst
@@ -347,6 +384,113 @@ def proxy_image(rule_path, _method, args_json):
                 "trace": traceback.format_exc(limit=8),
             }
         )
+
+
+def _rewrite_m3u8_relative(text, target_url):
+    """1.5.2：m3u8 相对引用按目标地址补成绝对地址。
+
+    覆盖分片/子播放列表行与 URI="..." 属性（#EXT-X-KEY/MAP/MEDIA/
+    I-FRAME-STREAM-INF）。已是绝对地址、data: 的不动；规则已经改写过
+    的（绝对地址）经 urljoin 原样返回，不会重复改写。
+    """
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            out.append(raw)
+            continue
+        if line.startswith("#"):
+            def _fix_uri(m):
+                v = m.group(1)
+                if v.startswith(("http://", "https://", "data:")):
+                    return m.group(0)
+                return 'URI="%s"' % urljoin(target_url, v)
+
+            out.append(re.sub(r'URI="([^"]+)"', _fix_uri, line))
+            continue
+        if line.startswith(("http://", "https://", "data:")):
+            out.append(line)
+        else:
+            out.append(urljoin(target_url, line))
+    return "\n".join(out)
+
+
+def proxy_video(sid, target_url):
+    """1.5.2：本机代理取流——供 Kotlin PyLocalProxyServer 调规则自带的 localProxy。
+
+    不走 JSON（字节要直传）：返回 Python 列表
+    [status(int), mime(str), data(bytes), headers_json(str), code(int)]，
+    Kotlin 侧按位取，data 经 toJava(byte[]) 直传。
+    失败/超时/格式不对时返回 [0, "", b"", "{}", 0]，Kotlin 侧按 M9 回
+    302 到原始直链，不让播放器拿到半截清单。
+    params 只传 {'do': 'py', 'url': ...}，不传 __mediaProxy——规则里
+    proxy_media_url 没拿到 base 会退化为直链，再由 code=2/3 走 302。
+    """
+    try:
+        entry = _proxy_sids.get(sid or "")
+        if entry is None:
+            return [0, "", b"", "{}", 0]
+        rule_path, inst = entry
+        if inst is None:
+            inst = _load_spider(rule_path)
+            _proxy_sids[sid] = (rule_path, inst)
+        fn = getattr(inst, "localProxy", None)
+        if not callable(fn):
+            return [0, "", b"", "{}", 0]
+        lock = getattr(inst, "_proxy_lock", None) or _proxy_fallback_lock
+        with lock:
+            result = fn({"do": "py", "url": target_url})
+        if not isinstance(result, (list, tuple)) or len(result) < 3:
+            return [0, "", b"", "{}", 0]
+        try:
+            status = int(result[0])
+        except Exception:
+            return [0, "", b"", "{}", 0]
+        if status < 100 or status > 599:
+            return [0, "", b"", "{}", 0]
+        mime = result[1] if isinstance(result[1], str) else ""
+        if not mime:
+            mime = "application/octet-stream"
+        data = result[2]
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        elif isinstance(data, bytearray):
+            data = bytes(data)
+        if not isinstance(data, bytes):
+            return [0, "", b"", "{}", 0]
+        headers = {}
+        if len(result) >= 4 and isinstance(result[3], dict):
+            headers = {str(k): str(v) for k, v in result[3].items()}
+        code = 0
+        if len(result) >= 5:
+            try:
+                code = int(result[4])
+            except Exception:
+                code = 0
+        if code not in (0, 2, 3):
+            code = 0
+        # code=2/3：data 就是要 302 到的地址，不做清单改写与大小检查。
+        if code in (2, 3):
+            return [status, mime, data, _to_json(headers), code]
+        if len(data) > _PROXY_MAX_BYTES:
+            return [413, "text/plain", b"response too large", "{}", 0]
+        # m3u8 文本：相对引用按目标地址补全（M11）。
+        _head = data.lstrip()
+        if _head[:3] == b"\xef\xbb\xbf":
+            _head = _head[3:]
+        if _head.startswith(b"#EXTM3U") or mime in (
+            "application/vnd.apple.mpegurl",
+            "application/x-mpegURL",
+        ):
+            try:
+                text = data.decode("utf-8")
+            except Exception:
+                text = data.decode("utf-8", errors="replace")
+            data = _rewrite_m3u8_relative(text, target_url).encode("utf-8")
+        return [status, mime, data, _to_json(headers), code]
+    except Exception as e:
+        print("[pyproxy] proxy_video 失败: %s" % type(e).__name__)
+        return [0, "", b"", "{}", 0]
 
 
 def reset(rule_path=""):

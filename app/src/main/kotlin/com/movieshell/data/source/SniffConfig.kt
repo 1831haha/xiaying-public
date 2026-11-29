@@ -22,6 +22,7 @@ object SniffConfig {
     private const val K_RETRY = "probe_retry"
     private const val K_TIMEOUT = "probe_timeout_ms"
     private const val K_AD_FILTER = "ad_filter_enabled"
+    private const val K_PY_LOCAL_PROXY = "py_local_proxy_enabled"
     private const val K_SNIFF_TIMEOUT = "sniff_timeout_ms"
     private const val K_AUTO_SNIFF_TIMEOUT = "auto_sniff_timeout_ms"
     private const val K_PARSE_BUDGET = "parse_budget_ms"
@@ -49,6 +50,10 @@ object SniffConfig {
 
     /** 广告过滤总开关（v0.94） */
     var adFilterEnabled: Boolean = true
+        private set
+
+    /** 1.5.2：PY 源本机代理灰度开关（默认开；关了 getProxyUrl 回空串，规则走直链）。 */
+    var pyLocalProxyEnabled: Boolean = true
         private set
 
     /** v0.294.7（M8）：手动嗅探页超时（到点提示，不关页） */
@@ -86,6 +91,7 @@ object SniffConfig {
             probeRetry = p.getInt(K_RETRY, 1).coerceIn(0, 5)
             probeTimeoutMs = p.getLong(K_TIMEOUT, 5_000L).coerceIn(1_000L, 30_000L)
             adFilterEnabled = p.getBoolean(K_AD_FILTER, true)
+            pyLocalProxyEnabled = p.getBoolean(K_PY_LOCAL_PROXY, true)
             sniffTimeoutMs = p.getLong(K_SNIFF_TIMEOUT, 20_000L).coerceIn(5_000L, 120_000L)
             autoSniffTimeoutMs = p.getLong(K_AUTO_SNIFF_TIMEOUT, 10_000L).coerceIn(5_000L, 60_000L)
             parseBudgetMs = p.getLong(K_PARSE_BUDGET, 30_000L).coerceIn(10_000L, 180_000L)
@@ -100,6 +106,7 @@ object SniffConfig {
         concurrency: Int = deepSniffConcurrency,
         retry: Int = probeRetry,
         adFilter: Boolean = adFilterEnabled,
+        pyLocalProxy: Boolean = pyLocalProxyEnabled,
         probeTimeout: Long = probeTimeoutMs,
         sniffTimeout: Long = sniffTimeoutMs,
         autoSniffTimeout: Long = autoSniffTimeoutMs,
@@ -109,6 +116,7 @@ object SniffConfig {
         deepSniffConcurrency = concurrency.coerceIn(2, 16)
         probeRetry = retry.coerceIn(0, 5)
         adFilterEnabled = adFilter
+        pyLocalProxyEnabled = pyLocalProxy
         probeTimeoutMs = probeTimeout.coerceIn(1_000L, 30_000L)
         sniffTimeoutMs = sniffTimeout.coerceIn(5_000L, 120_000L)
         autoSniffTimeoutMs = autoSniffTimeout.coerceIn(5_000L, 60_000L)
@@ -120,6 +128,7 @@ object SniffConfig {
             .putInt(K_RETRY, probeRetry)
             .putLong(K_TIMEOUT, probeTimeoutMs)
             .putBoolean(K_AD_FILTER, adFilterEnabled)
+            .putBoolean(K_PY_LOCAL_PROXY, pyLocalProxyEnabled)
             .putLong(K_SNIFF_TIMEOUT, sniffTimeoutMs)
             .putLong(K_AUTO_SNIFF_TIMEOUT, autoSniffTimeoutMs)
             .putLong(K_PARSE_BUDGET, parseBudgetMs)

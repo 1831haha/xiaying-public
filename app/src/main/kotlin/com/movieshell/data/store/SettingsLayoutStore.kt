@@ -35,6 +35,8 @@ object SettingsLayoutStore {
     const val ITEM_ENGINE = "engine"
     const val ITEM_AUTOPLAY = "autoplay"
     const val ITEM_ADFILTER = "adfilter"
+    /** 1.5.2：PY 源本机代理灰度开关。 */
+    const val ITEM_PY_LOCAL_PROXY = "py_local_proxy"
     const val ITEM_MAX_PARALLEL = "max_parallel"
     const val ITEM_GRAVITY = "gravity"
     /** v1.2.13：TMDB Key（本地文件夹海报墙用，用户自己填）。 */
@@ -67,7 +69,7 @@ object SettingsLayoutStore {
     const val ITEM_DATA_LEGACY_SUBTITLE = "data_legacy_subtitle"
 
     val ALL_ITEMS = listOf(
-        ITEM_ENGINE, ITEM_AUTOPLAY, ITEM_ADFILTER, ITEM_MAX_PARALLEL, ITEM_GRAVITY,
+        ITEM_ENGINE, ITEM_AUTOPLAY, ITEM_ADFILTER, ITEM_PY_LOCAL_PROXY, ITEM_MAX_PARALLEL, ITEM_GRAVITY,
         ITEM_TMDB_KEY, ITEM_DEF_ORIENTATION, ITEM_TRANSITION, ITEM_AUDIO_LANG, ITEM_SUB_LANG,
         ITEM_ANIME4K, ITEM_FIRST_SCREEN_TRACE,
         ITEM_DATA_SUB_REFRESH, ITEM_DATA_FOLLOW_REMIND, ITEM_DATA_WEBDAV, ITEM_DATA_AI,
@@ -93,7 +95,7 @@ object SettingsLayoutStore {
             ITEM_DATA_LEGACY_SUBTITLE,
         ),
         PAGE_PLAYBACK to listOf(
-            ITEM_ENGINE, ITEM_AUTOPLAY, ITEM_ADFILTER, ITEM_MAX_PARALLEL, ITEM_TMDB_KEY,
+            ITEM_ENGINE, ITEM_AUTOPLAY, ITEM_ADFILTER, ITEM_PY_LOCAL_PROXY, ITEM_MAX_PARALLEL, ITEM_TMDB_KEY,
             ITEM_DEF_ORIENTATION, ITEM_TRANSITION, ITEM_AUDIO_LANG, ITEM_SUB_LANG, ITEM_ANIME4K,
             ITEM_FIRST_SCREEN_TRACE,
         ),
