@@ -866,6 +866,18 @@ globalThis.$js = {
 
     globalThis.CryptoJS = CryptoJS;
 
+    // v1.5.1：旧 drpy 规则用的两个全局垫片（壳子之前没注入，优酷/金牌影视规则报未定义）。
+    // getCryptoJS() 返回内置 CryptoJS 子集；带参按名返回对应子对象（不存在则回落整体）。
+    globalThis.getCryptoJS = function (name) {
+        if (name == null || name === '') return CryptoJS;
+        var part = CryptoJS[String(name)];
+        return part !== undefined ? part : CryptoJS;
+    };
+    // encodeUrl 与 drpy2 自身实现一致：整条 URL 编码（encodeURI），不是 encodeURIComponent。
+    globalThis.encodeUrl = function (s) {
+        return encodeURI(String(s == null ? '' : s));
+    };
+
     // Only-if-missing polyfills for rules that use these in function bodies.
     // They do not overwrite a native implementation when one exists.
     if (typeof globalThis.atob === 'undefined') {

@@ -1,6 +1,7 @@
 package com.github.catvod.crawler
 
 import okhttp3.Dns
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -20,6 +21,11 @@ class SpiderHostTest {
     fun `client returns shared okhttp client`() {
         assertNotNull(Spider.client())
         assertSame(Spider.client(), Spider.client())
+    }
+
+    @Test
+    fun `client has sixty second call timeout`() {
+        assertEquals(60_000, Spider.client().callTimeoutMillis)
     }
 
     @Test

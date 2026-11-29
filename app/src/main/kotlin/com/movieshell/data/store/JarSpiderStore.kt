@@ -1,7 +1,9 @@
 package com.movieshell.data.store
 
 import android.content.Context
+import android.os.SystemClock
 import com.movieshell.core.log.LogBus
+import com.movieshell.core.util.ExecutableTrust
 import com.movieshell.core.util.StoragePaths
 import com.movieshell.data.source.CmsApi
 import com.movieshell.core.net.DEFAULT_UA_BARE
@@ -10,6 +12,7 @@ import okhttp3.Request
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * v0.8.0：订阅 spider jar 包的下载与缓存。
@@ -27,6 +30,24 @@ import java.security.MessageDigest
 object JarSpiderStore {
     private const val TAG = "JarSpider"
     private val client by lazy { CmsApi.defaultClient() }
+
+    /**
+     * v1.5.1：md5 失败负缓存——同个 jar 10 分钟内只下一次，不反复拉。
+     * 键是缓存文件名＋期望 md5（GPT 复审 M1：同个 jar 地址换订阅版本后
+     * 期望 md5 变了，旧失败记录不能拦新版本的下载）；值是最近一次 md5
+     * 失败的单调时钟毫秒数（SystemClock，避免系统时间回拨拉长冷却）。
+     */
+    private const val MD5_FAIL_COOLDOWN_MS = 10 * 60 * 1000L
+    private val md5FailAt = ConcurrentHashMap<String, Long>()
+
+    /** 负缓存键（纯函数，可单测）：期望 md5 为空时只按缓存文件名。 */
+    fun md5FailureKey(subUrl: String, jarUrl: String, expectMd5: String?): String =
+        "${cacheName(subUrl, jarUrl)}:${expectMd5?.lowercase().orEmpty()}"
+
+    private fun inMd5Cooldown(subUrl: String, jarUrl: String, expectMd5: String?): Boolean {
+        val at = md5FailAt[md5FailureKey(subUrl, jarUrl, expectMd5)] ?: return false
+        return SystemClock.elapsedRealtime() - at < MD5_FAIL_COOLDOWN_MS
+    }
 
     /** 地址中 URL 部分（分号之前）；无分号时原样返回。 */
     fun urlPart(jarUrl: String): String = jarUrl.substringBefore(";").trim()
@@ -85,8 +106,10 @@ object JarSpiderStore {
 
     /**
      * 已缓存的 jar（不下载），没有返回 null。
-     * 有 md5 段时必验 md5：不符说明是残包或被替换过的旧包，删掉并返回 null，
-     * 调用方重新下载；无 md5 段时仍只能验长度（见 ensureJar 的临时文件说明）。
+     * 有 md5 段时必验 md5：不符说明是残包或被替换过的旧包，返回 null 让
+     * 调用方重新下载；v1.5.1 起不符的文件不再直接删掉——订阅快照里的 md5
+     * 可能是旧的（源端更新后配置没跟上），删了旧包站就全灭；旧包留着当
+     * ensureJar 的降级 fallback，成功下载的新包会覆盖它。
      */
     fun cachedFile(context: Context, subUrl: String, jarUrl: String): File? {
         if (jarUrl.isBlank()) return null
@@ -96,11 +119,45 @@ object JarSpiderStore {
         if (expect != null) {
             val actual = runCatching { md5Of(f) }.getOrNull()
             if (actual == null || !actual.equals(expect, ignoreCase = true)) {
-                LogBus.w(TAG, "jar 缓存 md5 不符，已丢弃重下：${f.name}")
-                runCatching { f.delete() }
+                LogBus.w(TAG, "jar 缓存 md5 不符，已留作降级、待重下：${f.name} 期望=$expect 实际=$actual 字节=${f.length()}")
                 return null
             }
         }
+        return f
+    }
+
+    /**
+     * v1.5.1：下载重试用的破缓存地址（纯函数，可单测；nowMs 供测试固定）。
+     * CDN 边缘可能缓存旧 jar，换个查询参数再下一次。
+     */
+    fun cacheBustingUrl(url: String, nowMs: Long = System.currentTimeMillis()): String {
+        val sep = if (url.contains("?")) "&" else "?"
+        return "$url${sep}cb=$nowMs"
+    }
+
+    /**
+     * v1.5.1：下载失败时的降级旧包——缓存文件还在且是合法 zip 魔数就返回，
+     * 让站先用上次验过的好 jar 顶着（订阅快照 md5 旧、源端刚换 jar 时，
+     * 删旧包等于站直接全灭）。没有旧包返回 null。
+     * v1.5.1（GPT 复审 staleFallback 条件）：降级文件本身不是信任凭证，
+     * 真正的执行信任在 SpiderEngine.privateJarFile 的 ExecutableTrust
+     * 锚定里——已有锚定时公开文件变了也不进执行，降级只负责把文件递过去；
+     * 但无锚定（首次安装）且订阅带 md5 时，md5 不符的公开文件绝不能当
+     * 第一份可信副本锚定，直接返回 null，让站空着等下次成功下载。
+     * 调用前提（GPT 复审注记）：本函数只在 ensureJar 里 cachedFile()
+     * 已验过 md5 并判不符后才调——闸门本身不重算文件 md5，别从别的
+     * 路径直接调它，否则会误拒一个 md5 实际正确、只是还没锚定的文件。
+     */
+    private fun staleFallback(context: Context, subUrl: String, jarUrl: String): File? {
+        val f = File(StoragePaths.jarDir(context), cacheName(subUrl, jarUrl))
+        if (!f.isFile || f.length() == 0L || !fileHasJarMagic(f)) return null
+        if (extractMd5(jarUrl) != null &&
+            ExecutableTrust.registeredSha(context.filesDir, "jar:${f.name}") == null
+        ) {
+            LogBus.w(TAG, "jar 降级拒绝：无可信锚定且 md5 不符，首次安装不锚定旧包：${f.name}")
+            return null
+        }
+        LogBus.w(TAG, "jar 下载失败，仍用旧缓存降级：${f.name}（md5 与当前订阅不符）")
         return f
     }
 
@@ -160,6 +217,9 @@ object JarSpiderStore {
      * v1.4.20：http 地址先改 https 试一次（只换 scheme，不动订阅 JSON
      * 本身的下载，也不放宽其他明文策略）；https 拿不到合法 jar 时仍拒绝，
      * 绝不回落去下 http 的 jar。必须在 IO 线程调用（同步网络 + 写文件）。
+     * v1.5.1：下载失败重试一次（破缓存参数再下，CDN 边缘可能挂着旧 jar）；
+     * 仍失败则降级用旧缓存（见 staleFallback），不让站直接全灭；md5
+     * 失败 10 分钟内不再重复下载（负缓存），直接走降级。
      */
     fun ensureJar(context: Context, subUrl: String, jarUrl: String): File? {
         if (jarUrl.isBlank()) return null
@@ -172,18 +232,23 @@ object JarSpiderStore {
         // 已缓存的旧 jar 不受影响（走 S2 的私有可信副本与摘要复验）。
         val effectiveUrl = effectiveJarDownloadUrl(downloadUrl) ?: run {
             LogBus.e(TAG, "jar 明文下载已拒绝（请改用 https 订阅地址）：$downloadUrl")
-            return null
+            return staleFallback(context, subUrl, jarUrl)
         }
-        val f = downloadJar(context, subUrl, jarUrl, effectiveUrl, expectMd5)
-        if (f == null && effectiveUrl != downloadUrl) {
+        if (inMd5Cooldown(subUrl, jarUrl, expectMd5)) {
+            LogBus.i(TAG, "jar md5 失败冷却中，跳过下载直接降级：$downloadUrl")
+            return staleFallback(context, subUrl, jarUrl)
+        }
+        downloadJar(context, subUrl, jarUrl, effectiveUrl, expectMd5)?.let { return it }
+        downloadJar(context, subUrl, jarUrl, cacheBustingUrl(effectiveUrl), expectMd5)?.let { return it }
+        if (effectiveUrl != downloadUrl) {
             LogBus.e(TAG, "jar https 重试失败，仍拒绝明文下载：${downloadUrl}")
         }
-        return f
+        return staleFallback(context, subUrl, jarUrl)
     }
 
     /**
      * 从指定地址下载 jar 到缓存。调用方保证地址已是 https 或已处理过升级；
-     * 本函数只下载这一个地址，失败不重试、不回落。
+     * 本函数只下载这一个地址，失败不重试、不回落（重试由 ensureJar 做）。
      * 下载先写同目录临时文件，成功且 zip 魔数与 md5（有的话）通过后才改名进缓存；
      * 中途断网/被杀只留临时文件，正式缓存绝不会是半截包。
      * 必须在 IO 线程调用（同步网络 + 写文件）。
@@ -226,7 +291,11 @@ object JarSpiderStore {
                     if (expectMd5 != null) {
                         val actual = md5Of(tmp)
                         if (!actual.equals(expectMd5, ignoreCase = true)) {
-                            LogBus.e(TAG, "jar md5 校验失败，已丢弃：$downloadUrl")
+                            // v1.5.1：md5 失败记期望/实际/字节数（取证：cycod 案里日志只有
+                            // 一句话，分不清是快照 md5 旧还是 CDN 旧 jar），并进 10 分钟负缓存。
+                            // 键带期望 md5（GPT 复审 M1），时间用单调时钟。
+                            md5FailAt[md5FailureKey(subUrl, jarUrl, expectMd5)] = SystemClock.elapsedRealtime()
+                            LogBus.e(TAG, "jar md5 校验失败，已丢弃：$downloadUrl 期望=$expectMd5 实际=$actual 字节=${tmp.length()}")
                             return null
                         }
                     }
@@ -234,6 +303,9 @@ object JarSpiderStore {
                         LogBus.e(TAG, "jar 落盘改名失败：${f.name}")
                         return null
                     }
+                    // v1.5.1（GPT 复审 M2）：下载成功清掉该版本的失败记录，
+                    // 否则旧负缓存会在订阅再换版本时拦住新下载。
+                    md5FailAt.remove(md5FailureKey(subUrl, jarUrl, expectMd5))
                     LogBus.i(TAG, "jar 下载成功：${f.name}（${f.length()} 字节）")
                     f
                 } finally {

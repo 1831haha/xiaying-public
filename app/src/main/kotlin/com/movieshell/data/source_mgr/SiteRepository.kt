@@ -182,12 +182,13 @@ class SiteRepository(
         if (!isEmpty) return
         // v0.218.0（S23）：与五路共用 route()——原来这里另写一串 when，
         // 注释还得提醒“必须与分流严格对齐”；现在对齐由构造保证。
-        // CMS/蜘蛛站没有 lastError 载体、小说站是主动跳过，都不能误读默认
-        // drpy 引擎的旧原因。
+        // CMS 站没有 lastError 载体、小说站是主动跳过，都不能误读默认
+        // drpy 引擎的旧原因；JavaSpider v1.5.1 起走 SpiderEngine.lastErrorFor。
         val reason = when (route(site)) {
             EngineRoute.Php -> PhpCliEngine.lastErrorFor(PhpCliEngine.scriptNameForSite(site.key, site.api))
             EngineRoute.Type4, EngineRoute.Py, EngineRoute.Drpy -> engineFor(site)?.lastError
-            EngineRoute.JavaSpider, EngineRoute.Cms, EngineRoute.SkipNovel, EngineRoute.SkipUnsupported -> null
+            EngineRoute.JavaSpider -> SpiderEngine.lastErrorFor(site.key)
+            EngineRoute.Cms, EngineRoute.SkipNovel, EngineRoute.SkipUnsupported -> null
         } ?: return
         lastFailureBySite.putIfAbsent(site.key, reason)
     }

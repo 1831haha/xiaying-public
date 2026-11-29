@@ -70,6 +70,9 @@ open class Spider {
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(15, TimeUnit.SECONDS)
                     .writeTimeout(15, TimeUnit.SECONDS)
+                    // v1.5.1：单次调用总超时 60 秒——SeedHub 案里多次 15 秒读超时
+                    // 叠加到 87 秒才停，没有 callTimeout 兜底。
+                    .callTimeout(60, TimeUnit.SECONDS)
                     .dns(safeDns())
                     .build()
                     .also { sharedClient = it }

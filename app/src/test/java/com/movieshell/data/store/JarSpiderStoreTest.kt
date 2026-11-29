@@ -2,6 +2,7 @@ package com.movieshell.data.store
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,6 +63,43 @@ class JarSpiderStoreTest {
         assertEquals(
             "https://cdn.example.com/a.jar",
             JarSpiderStore.effectiveJarDownloadUrl("https://cdn.example.com/a.jar")
+        )
+    }
+
+    @Test
+    fun `cache busting url appends cb param`() {
+        assertEquals(
+            "https://cdn.example.com/a.jar?cb=123",
+            JarSpiderStore.cacheBustingUrl("https://cdn.example.com/a.jar", 123L)
+        )
+        assertEquals(
+            "https://cdn.example.com/a.jar?x=1&cb=123",
+            JarSpiderStore.cacheBustingUrl("https://cdn.example.com/a.jar?x=1", 123L)
+        )
+    }
+
+    @Test
+    fun `md5 failure key includes expected md5`() {
+        val sub = "https://example.com/api.json"
+        val jar = "https://cdn.example.com/a.jar;md5;aaaa"
+        val jar2 = "https://cdn.example.com/a.jar;md5;bbbb"
+        // 同一版本两次失败是同一个键；换了期望 md5 就是另一个键，旧失败记录不拦新版本。
+        assertEquals(
+            JarSpiderStore.md5FailureKey(sub, jar, "aaaa"),
+            JarSpiderStore.md5FailureKey(sub, jar, "AAAA")
+        )
+        assertTrue(
+            JarSpiderStore.md5FailureKey(sub, jar, "aaaa") !=
+                JarSpiderStore.md5FailureKey(sub, jar2, "bbbb")
+        )
+        assertTrue(
+            JarSpiderStore.md5FailureKey(sub, jar, "aaaa") !=
+                JarSpiderStore.md5FailureKey(sub, jar, null)
+        )
+        // 只改期望 md5、jarUrl 完全相同，键也必须不同——这才是 M1 本身要证的。
+        assertNotEquals(
+            JarSpiderStore.md5FailureKey(sub, jar, "aaaa"),
+            JarSpiderStore.md5FailureKey(sub, jar, "bbbb")
         )
     }
 

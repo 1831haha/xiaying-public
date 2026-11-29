@@ -58,6 +58,25 @@ object SpiderEngine {
         // Java 语义"mapping 返回 null 则不缓存"依然成立（ConcurrentHashMap.computeIfAbsent 规范），
         // 加载失败下次照常重试，调用方本来就按 Spider? 处理。
 
+    /**
+     * v1.5.1：按站记最后一次 spider 失败原因，供 SiteRepository 失败可见化桥接
+     *（recordEngineFailureIfEmpty）。spider 调用成功即清掉，空结果不背旧原因；
+     * jar 获取/加载失败在 getSpider 内记，调用失败在各 op 的 onFailure 内记。
+     */
+    private val lastFailureBySite = ConcurrentHashMap<String, String>()
+
+    /** 站 key 的最后一次 spider 失败原因，没有返回 null。 */
+    fun lastErrorFor(siteKey: String): String? = lastFailureBySite[siteKey]
+
+    private fun recordFailure(site: Site, reason: String) {
+        lastFailureBySite[site.key] = reason
+    }
+
+    private fun recordFailure(site: Site, op: String, t: Throwable) {
+        val reason = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+        recordFailure(site, "$op 失败：$reason")
+    }
+
     fun init(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext
@@ -181,9 +200,16 @@ object SpiderEngine {
             val jarUrl = SubSiteStore.getSpiderJar(context, subUrl)
                 .ifBlank { SubSiteStore.ensureSpiderJar(context, subUrl) }
             val jar = JarSpiderStore.ensureJar(context, subUrl, jarUrl)
-                ?: return@computeIfAbsent null
+                ?: run {
+                    recordFailure(site, "jar 获取失败：下载/校验未通过")
+                    return@computeIfAbsent null
+                }
             // v0.10.1：jar 必须只读（privateJarFile 内已 setReadOnly），否则 Android 14+ 拒绝加载
-            val dexJar = privateJarFile(context.filesDir, jar) ?: return@computeIfAbsent null
+            val dexJar = privateJarFile(context.filesDir, jar)
+                ?: run {
+                    recordFailure(site, "jar 拷入私有目录失败")
+                    return@computeIfAbsent null
+                }
             runCatching {
                 val loader = loaders.getOrPut(dexJar.absolutePath) {
                     val dexOut = File(context.filesDir, "spider/opt").apply { mkdirs() }
@@ -204,9 +230,18 @@ object SpiderEngine {
                 // v0.13.0：ext 相对路径（如 ./config/blys.json）按订阅 base 解析为绝对 URL
                 val resolvedExt = resolveExt(site.ext, subUrl)
                 spider.init(context.applicationContext, resolvedExt)
+                // v1.5.1：init 的 ext 打日志（取证：PanWebShare 详情 NPE 疑 resolveExt
+                // 把纯 token 改写成绝对 URL 致 init 解析失败；GPT 复审 M3：ext 可能含
+                // token/Cookie，只记长度与是否被改写，不打原文——extChanged 直接回答
+                // resolveExt 有没有动它，比“是否含冒号”准）。
+                LogBus.i(TAG, "spider init ${site.api} extLen=${site.ext.length}->${resolvedExt.length} extChanged=${site.ext != resolvedExt}")
                 LogBus.i(TAG, "spider 加载成功：${site.api}")
                 spider
-            }.onFailure { LogBus.e(TAG, "spider 加载失败 ${site.api}：${it.message}") }
+            }.onSuccess { lastFailureBySite.remove(site.key) }
+                .onFailure {
+                    recordFailure(site, "spider 加载", it)
+                    LogBus.e(TAG, "spider 加载失败 ${site.api}：${it.message}", it)
+                }
                 .getOrNull()
         }
     }
@@ -214,7 +249,11 @@ object SpiderEngine {
     suspend fun home(site: Site): List<Vod> = withContext(Dispatchers.IO) {
         val sp = getSpider(requireContext(), site) ?: return@withContext emptyList()
         runCatching { cmsApi.parseListJson(sp.homeContent(false)) }
-            .onFailure { LogBus.e(TAG, "home 失败 ${site.name}：${it.message}") }
+            .onSuccess { lastFailureBySite.remove(site.key) }
+            .onFailure {
+                recordFailure(site, "home", it)
+                LogBus.e(TAG, "home 失败 ${site.name}：${it.message}", it)
+            }
             .getOrDefault(emptyList())
     }
 
@@ -225,21 +264,33 @@ object SpiderEngine {
             runCatching {
                 val text = sp.categoryContent(tid, pg.toString(), false, hashMapOf())
                 cmsApi.parseClassJson(text) to cmsApi.parseListJson(text)
-            }.onFailure { LogBus.e(TAG, "category 失败 ${site.name}：${it.message}") }
+            }.onSuccess { lastFailureBySite.remove(site.key) }
+                .onFailure {
+                    recordFailure(site, "category", it)
+                    LogBus.e(TAG, "category 失败 ${site.name} tid=$tid pg=$pg：${it.message}", it)
+                }
                 .getOrDefault(emptyList<CategoryType>() to emptyList())
         }
 
     suspend fun detail(site: Site, vodId: String): VodDetail = withContext(Dispatchers.IO) {
         val sp = getSpider(requireContext(), site) ?: return@withContext VodDetail(vodId = vodId)
         runCatching { cmsApi.parseDetailJson(sp.detailContent(listOf(vodId)), vodId) }
-            .onFailure { LogBus.e(TAG, "detail 失败 ${site.name}：${it.message}") }
+            .onSuccess { lastFailureBySite.remove(site.key) }
+            .onFailure {
+                recordFailure(site, "detail", it)
+                LogBus.e(TAG, "detail 失败 ${site.name}：${it.message}", it)
+            }
             .getOrDefault(VodDetail(vodId = vodId))
     }
 
     suspend fun search(site: Site, wd: String): List<Vod> = withContext(Dispatchers.IO) {
         val sp = getSpider(requireContext(), site) ?: return@withContext emptyList()
         runCatching { cmsApi.parseListJson(sp.searchContent(wd, false)) }
-            .onFailure { LogBus.e(TAG, "search 失败 ${site.name}：${it.message}") }
+            .onSuccess { lastFailureBySite.remove(site.key) }
+            .onFailure {
+                recordFailure(site, "search", it)
+                LogBus.e(TAG, "search 失败 ${site.name}：${it.message}", it)
+            }
             .getOrDefault(emptyList())
     }
 
@@ -253,7 +304,11 @@ object SpiderEngine {
         withContext(Dispatchers.IO) {
             val sp = getSpider(requireContext(), site) ?: return@withContext SpiderPlayResult()
             runCatching { parsePlayJson(sp.playerContent(flag, id, vipFlags)) }
-                .onFailure { LogBus.e(TAG, "play 失败 ${site.name}：${it.message}") }
+                .onSuccess { lastFailureBySite.remove(site.key) }
+                .onFailure {
+                    recordFailure(site, "play", it)
+                    LogBus.e(TAG, "play 失败 ${site.name}：${it.message}", it)
+                }
                 .getOrDefault(SpiderPlayResult())
         }
 
