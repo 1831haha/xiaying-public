@@ -147,9 +147,12 @@ class BaseSpider:
         base = globals().get('_LOCAL_PROXY_BASE') or ''
         if base:
             sid = getattr(self, '_proxy_sid', '') or ''
-            if sid:
-                return base + '&do=py&sid=' + sid + '&xyproxy=1'
-            return base + '&do=py&xyproxy=1'
+            if not sid:
+                # GPT 复审 F8：没 sid 的实例不在桥注册表里，拼了代理地址
+                # 服务端也只能回错误标记再 302——不如直接回空串走直链，
+                # 少一次本机往返，也和没注入时行为一致。
+                return ''
+            return base + '&do=py&sid=' + sid + '&xyproxy=1'
         if self.ENV.lower() == 't3':
             # return getProxy(True)
             return PyUtil.getProxy(flag)

@@ -6,6 +6,7 @@ import com.movieshell.player.MagnetStreamLogic
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoHTTPD.Response
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -32,8 +33,9 @@ import kotlinx.serialization.json.jsonObject
  * - 取流走规则自带的 localProxy（桥 proxy_video，字节直传）；失败
  *   （桥失败/超时/规则回 4xx/5xx/超大）一律 302 回原始直链，不让
  *   能播的变不能播（M9）；code=2/3 按 TVBox 约定 302 到 data。
- * - 目标地址拒绝回环/私网/链路本地（只认字面 IP，不做 DNS 解析）；
- *   并发用 Semaphore(2) 闸，超限 503 + Retry-After。
+ * - 目标地址拒绝回环/私网/链路本地（字面 IP 直接判；域名解析全部
+ *   A/AAAA，任一非公网即拒绝，防 DNS 重绑定；解析失败时放行，失败
+ *   由 localProxy→302 兜底）；并发用 Semaphore(2) 闸，超限 503 + Retry-After。
  * - 日志只记 host + 字节数，不记 token、不记完整 URL。
  */
 object PyLocalProxyServer {
@@ -63,8 +65,12 @@ object PyLocalProxyServer {
     private val hitCount = AtomicLong(0)
     private val redirectCount = AtomicLong(0)
     private val busyCount = AtomicLong(0)
+    private val errorCount = AtomicLong(0)
     fun stats(): Triple<Long, Long, Long> =
         Triple(hitCount.get(), redirectCount.get(), busyCount.get())
+
+    /** 代理取流失败次数（桥失败/超时/协议错，统一 302 回直链的那些）。 */
+    fun errorCount(): Long = errorCount.get()
 
     @Volatile
     private var server: NanoHTTPD? = null
@@ -72,7 +78,9 @@ object PyLocalProxyServer {
     @Volatile
     private var baseUrl: String? = null
 
-    fun isRunning(): Boolean = baseUrl != null
+    /** GPT 复审 F9：只看 baseUrl != null 不够——服务异常死亡后旧基址还在，
+     * 调用方会继续注入一个连不上的端口。按线程实际存活检查。 */
+    fun isRunning(): Boolean = server?.isAlive() == true && baseUrl != null
 
     /**
      * 幂等启动。成功返回注入基址
@@ -82,7 +90,17 @@ object PyLocalProxyServer {
      */
     @Synchronized
     fun ensureStarted(): String? {
-        baseUrl?.let { return it }
+        // GPT 复审 F9：服务死了就清理并重绑（端口会变，Python 侧下次
+        // python() 见基址变了会重推新基址；在播的旧端口 URL 无法挽回，
+        // 但新播放不再拿死端口）。
+        val alive = server
+        if (alive != null && baseUrl != null) {
+            if (alive.isAlive()) return baseUrl
+            Log.w(TAG, "PY 本机代理服务已停止，重绑")
+            LogBus.w(TAG, "PY 本机代理服务已停止，重绑")
+            server = null
+            baseUrl = null
+        }
         return try {
             val srv = Server()
             srv.start()
@@ -161,6 +179,8 @@ object PyLocalProxyServer {
     ): NanoHTTPD.Response {
         // M9：桥失败/超时/池毒化 → 302 回原始直链，不断播。
         if (result == null) {
+            errorCount.incrementAndGet()
+            Log.w(TAG, "代理取流失败，已 302 回直链 host=${hostOf(target)}")
             redirectCount.incrementAndGet()
             return redirect302(target)
         }
@@ -170,8 +190,15 @@ object PyLocalProxyServer {
             result.code == 2 || result.code == 3 -> {
                 // TVBox 约定：code=2 → 302 带 header 字典；code=3 → 302 到 data。
                 // data 为空是规则写错了，仍回原始直链，不给播放器一个空 Location。
-                redirectCount.incrementAndGet()
+                // GPT 复审 F3：Location 必须过目标检查、且不能指回本代理（自循环）。
                 val location = body.toString(Charsets.UTF_8).ifBlank { target }
+                if (!isRedirectTargetAllowed(location)) {
+                    errorCount.incrementAndGet()
+                    Log.w(TAG, "拒绝非法重定向目标 host=${hostOf(location)}，302 回直链")
+                    redirectCount.incrementAndGet()
+                    return redirect302(target)
+                }
+                redirectCount.incrementAndGet()
                 return redirect302(location, headers.takeIf { result.code == 2 })
             }
             result.status in 200..299 -> {
@@ -188,9 +215,16 @@ object PyLocalProxyServer {
             }
             result.status in 300..399 -> {
                 // 规则自己回的 3xx：带 Location 就原样透传，否则回直链。
+                // GPT 复审 F3 同类：自带 Location 也要过目标检查。
                 val location = headers.entries
                     .firstOrNull { it.key.equals("Location", ignoreCase = true) }?.value
                 if (location != null) {
+                    if (!isRedirectTargetAllowed(location)) {
+                        errorCount.incrementAndGet()
+                        Log.w(TAG, "拒绝规则自带 3xx 非法 Location host=${hostOf(location)}，302 回直链")
+                        redirectCount.incrementAndGet()
+                        return redirect302(target)
+                    }
                     redirectCount.incrementAndGet()
                     val status = NanoHTTPD.Response.Status.lookup(result.status)
                         ?: NanoHTTPD.Response.Status.FOUND
@@ -219,17 +253,34 @@ object PyLocalProxyServer {
         headers: Map<String, String>,
         isPlaylist: Boolean,
     ): NanoHTTPD.Response {
-        // HEAD 只回头（S2 顺手做）：空体，Content-Length 按 0 计。
-        if (session.method == NanoHTTPD.Method.HEAD) {
+        val rangeHeader = session.headers["range"]
+        // GPT 复审注记：范围起点超出正文是 416，不是 200 整段。
+        if (isUnsatisfiableRange(rangeHeader, body.size.toLong())) {
             val r = NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.OK, mime, ByteArrayInputStream(ByteArray(0)), 0,
+                NanoHTTPD.Response.Status.RANGE_NOT_SATISFIABLE, NanoHTTPD.MIME_PLAINTEXT, "",
             )
+            r.addHeader("Content-Range", "bytes */${body.size}")
+            return r
+        }
+        val range = MagnetStreamLogic.parseRange(rangeHeader, body.size.toLong())
+        // GPT 复审 F7：HEAD 只回头，但 Content-Length 必须与 GET 一致
+        // （整段或切片长度），原来无条件写 0，播放器按 0 会判空。
+        // NanoHTTPD 实测：空流 + 声明长度只写头不写体，正合 HEAD 语义。
+        if (session.method == NanoHTTPD.Method.HEAD) {
+            val len = range?.let { it.end - it.start + 1 } ?: body.size.toLong()
+            val status = if (range != null) NanoHTTPD.Response.Status.PARTIAL_CONTENT
+                else NanoHTTPD.Response.Status.OK
+            val r = NanoHTTPD.newFixedLengthResponse(
+                status, mime, ByteArrayInputStream(ByteArray(0)), len,
+            )
+            if (range != null) {
+                r.addHeader("Content-Range", "bytes ${range.start}-${range.end}/${body.size}")
+            }
             copySafeHeaders(r, headers)
             if (isPlaylist) r.addHeader("Cache-Control", "no-store")
             return r
         }
         // Range 切 206（S2 顺手做；播放列表一般不带 Range，复用磁力同款解析）。
-        val range = MagnetStreamLogic.parseRange(session.headers["range"], body.size.toLong())
         if (range != null) {
             val start = range.start.toInt()
             val end = range.end.toInt()
@@ -295,28 +346,76 @@ object PyLocalProxyServer {
         return runCatching { URLDecoder.decode(rawTarget, Charsets.UTF_8.name()) }.getOrNull()
     }
 
-    /** 拒绝回环/私网/链路本地（只认字面 IP，不做 DNS 解析，避免阻塞与重绑定误判）。 */
+    /** Range 头语法合法且起点 ≥ 正文长度 → 416；语法不合法的按无 Range 处理。 */
+    private fun isUnsatisfiableRange(header: String?, total: Long): Boolean {
+        if (header.isNullOrBlank() || total <= 0) return false
+        val m = Regex("""bytes=(\d*)-(\d*)""").find(header.trim()) ?: return false
+        val a = m.groupValues[1]
+        if (a.isEmpty()) return false // 后缀范围（bytes=-N）：parseRange 当整段，不判 416
+        val start = a.toLongOrNull() ?: return false
+        return start >= total
+    }
+
+    /** code=2/3 与规则自带 3xx 的 Location 必须过同一道目标检查，且绝不能指回本代理（自循环）。 */
+    private fun isRedirectTargetAllowed(location: String): Boolean {
+        if (!isAllowedTarget(location)) return false
+        val uri = runCatching { URI(location) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        val port = server?.listeningPort ?: -1
+        val isLoopbackHost = host == "127.0.0.1" || host == "::1" || host == "localhost"
+        return !(isLoopbackHost && port > 0 && uri.port == port &&
+            (uri.path ?: "/") == "/proxy")
+    }
+
+    /**
+     * 拒绝回环/私网/链路本地。GPT 复审 F2：只认字面 IP 不够——域名解析到
+     * 私网就绕过去了。字面 IP 直接判；域名解析全部 A/AAAA，任一非公网
+     * 即拒绝（防 DNS 重绑定到私网）。解析失败时放行：localProxy 自己
+     * 取也会失败，随后 302 回直链，不把一次 DNS 抖动变成播不了。
+     * 残留 TOCTOU（检查与取流两次解析结果可能不同）已知：规则本身在
+     * 进程内就有完整联网能力，这道检查只是纵深防御，见设计文档。
+     */
     private fun isAllowedTarget(target: String): Boolean {
         val uri = runCatching { URI(target) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase() ?: return false
         if (scheme != "http" && scheme != "https") return false
         val host = uri.host?.lowercase() ?: return false
         if (host == "localhost" || host.endsWith(".localhost")) return false
-        return !isPrivateOrLoopbackIp(host)
+        // getAllByName 对字面 IP 不查 DNS；域名返回全部 A/AAAA。
+        val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+            ?: return true
+        return addrs.none { isNonPublicIp(it) }
     }
 
-    private fun isPrivateOrLoopbackIp(host: String): Boolean {
-        if (host == "::1" || host == "0:0:0:0:0:0:0:1") return true
-        val parts = host.split(".")
-        if (parts.size != 4) return false
-        val a = parts[0].toIntOrNull() ?: return false
-        val b = parts[1].toIntOrNull() ?: return false
+    /** 任一谓词命中即非公网；另补 isSiteLocalAddress 不认的 ULA 与 CGNAT。 */
+    private fun isNonPublicIp(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress ||
+            addr.isMulticastAddress || addr.isAnyLocalAddress
+        ) return true
+        val raw = addr.address
+        // IPv4-mapped IPv6 ::ffff:a.b.c.d：按内嵌 IPv4 再判。
+        if (raw.size == 16 && raw.slice(0..9).all { it == 0.toByte() } &&
+            raw[10] == 0xFF.toByte() && raw[11] == 0xFF.toByte()
+        ) {
+            return isNonPublicIpv4(raw.copyOfRange(12, 16))
+        }
+        // ULA fc00::/7（isSiteLocalAddress 只认 fec0::/10，不含 ULA）。
+        if (raw.size == 16 && (raw[0].toInt() and 0xFE) == 0xFC) return true
+        if (raw.size == 4) return isNonPublicIpv4(raw)
+        return false
+    }
+
+    private fun isNonPublicIpv4(raw: ByteArray): Boolean {
+        val a = raw[0].toInt() and 0xFF
+        val b = raw[1].toInt() and 0xFF
         return when {
-            a == 127 -> true
+            a == 0 -> true // 0.0.0.0/8
             a == 10 -> true
+            a == 127 -> true
+            a == 100 && b in 64..127 -> true // CGNAT 100.64/10
+            a == 169 && b == 254 -> true
             a == 172 && b in 16..31 -> true
             a == 192 && b == 168 -> true
-            a == 169 && b == 254 -> true
             else -> false
         }
     }

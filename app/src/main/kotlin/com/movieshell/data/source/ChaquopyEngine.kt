@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import org.json.JSONObject
 
 /**
  * Chaquopy 内置 Python 引擎。
@@ -256,12 +257,21 @@ object ChaquopyEngine : PyEngine {
             }
         }
         // 1.5.2：基址变了才重推（开关切换、服务刚起），不变不重复调桥。
+        // GPT 复审 F5：桥回 ok:false 也算注入失败——只认到 ok:true 才更新
+        // 已推送标记，失败保留旧值，下次 python() 再推。
         val base = pendingLocalProxyBase
         if (base != null && base != pushedLocalProxyBase) {
-            runCatching {
-                py.getModule("pyspider_bridge")?.callAttr("set_local_proxy_base", base)
-            }.onSuccess { pushedLocalProxyBase = base }
-                .onFailure { Log.w(TAG, "应用 PY 本机代理基址失败", it) }
+            val ok = runCatching {
+                val res = py.getModule("pyspider_bridge")
+                    ?.callAttr("set_local_proxy_base", base)?.toString().orEmpty()
+                JSONObject(res).optBoolean("ok", false)
+            }.onFailure { Log.w(TAG, "应用 PY 本机代理基址失败", it) }
+                .getOrDefault(false)
+            if (ok) {
+                pushedLocalProxyBase = base
+            } else {
+                Log.w(TAG, "PY 本机代理基址注入被桥拒绝，保留重试")
+            }
         }
         ensureLibsPath(py, ctx)
         envSelfCheck(py, ctx)

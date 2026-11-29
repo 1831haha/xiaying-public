@@ -126,12 +126,15 @@ def set_local_proxy_base(base):
 
     base 为 "http://127.0.0.1:<端口>/proxy?token=<token>"，空串/None 即关。
     注入幂等；base.spider 未 import 时先 import。
+    GPT 复审 F5：注入失败必须回 ok:false（原来吞异常还回 ok:true，
+    Kotlin 侧会误判已注入成功、不再重试）——失败时 Kotlin 保留
+    pushedLocalProxyBase 旧值，下次 python() 再推。
     """
     try:
         import base.spider as _bs
         _bs._LOCAL_PROXY_BASE = base or ""
-    except Exception:
-        pass
+    except Exception as e:
+        return _to_json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
     return _to_json({"ok": True})
 
 
@@ -221,8 +224,14 @@ def _instantiate_spider(module, rule_path):
         pass
     # 1.5.2：给实例发随机代理 sid（只挂实例上，不碰规则文件），供
     # getProxyUrl 拼进代理地址；同实例 localProxy 调加 RLock（规则里
-    # self._cache/属性非线程安全）。sid 注册表与 _spiders 分开，reset 不清。
+    # self._cache/属性非线程安全）。sid 注册表与 _spiders 分开。
+    # GPT 复审 F1：旧 sid 必须有注销——同规则重建实例时先清掉该规则的
+    # 旧 sid（reset 时也清，见 reset/reset_zip）；在播的旧 sid 请求
+    # 随后走错误标记→Kotlin 302 回直链，不断播，只丢去广告。
     try:
+        for _old_sid, (_rp, _oi) in list(_proxy_sids.items()):
+            if _rp == rule_path:
+                _proxy_sids.pop(_old_sid, None)
         sid = secrets.token_urlsafe(16)
         inst._proxy_sid = sid
         inst._proxy_lock = threading.RLock()
@@ -325,7 +334,13 @@ def call(rule_path, method, args_json):
                 filtered = {k: v for k, v in args.items() if k in accepted}
         except (ValueError, TypeError):
             filtered = args  # 签名拿不到时回退原行为
-        result = fn(**filtered)
+        # GPT 复审 F6：同实例的所有 Python 操作走同一把 RLock（搜索/
+        # 分类/详情/播放与 proxy_video 互斥）——规则的 Session 与实例
+        # 属性非线程安全，4 线程池下同实例并发会串状态。RLock 可重入，
+        # 规则方法内再调桥方法不会自锁；不同实例的锁不同，跨源仍并行。
+        lock = getattr(spider, "_proxy_lock", None) or _proxy_fallback_lock
+        with lock:
+            result = fn(**filtered)
         return _to_json({"ok": True, "data": result})
     except Exception as e:
         return _to_json(
@@ -358,7 +373,10 @@ def proxy_image(rule_path, _method, args_json):
         url = args.get("url") or ""
         if not url:
             return _to_json({"ok": False, "error": "proxy_image 缺少 url"})
-        result = fn({"url": url})
+        # GPT 复审 F6：取图也走同实例锁（与 call/proxy_video 同一把）。
+        lock = getattr(spider, "_proxy_lock", None) or _proxy_fallback_lock
+        with lock:
+            result = fn({"url": url})
         if not isinstance(result, (list, tuple)) or len(result) < 3:
             return _to_json({"ok": False, "error": "localProxy 返回格式不对"})
         status, ctype, data = result[0], result[1], result[2]
@@ -440,7 +458,11 @@ def proxy_video(sid, target_url):
         lock = getattr(inst, "_proxy_lock", None) or _proxy_fallback_lock
         with lock:
             result = fn({"do": "py", "url": target_url})
-        if not isinstance(result, (list, tuple)) or len(result) < 3:
+        # GPT 复审 F4：严格校验——但只认 3/4/5 元（GPT 要的“恰好 5 元”是错的：
+        # 榴莲原版 localProxy 成功时回 3 元 [200, mime, body]，TVBox 经典
+        # 契约是 4 元 [status, mime, body, headers]，5 元才带 code；恰好 5 元
+        # 会把榴莲的每一次代理取流都判错、302 回直链丢去广告）。
+        if not isinstance(result, (list, tuple)) or len(result) not in (3, 4, 5):
             return [0, "", b"", "{}", 0]
         try:
             status = int(result[0])
@@ -448,9 +470,9 @@ def proxy_video(sid, target_url):
             return [0, "", b"", "{}", 0]
         if status < 100 or status > 599:
             return [0, "", b"", "{}", 0]
-        mime = result[1] if isinstance(result[1], str) else ""
-        if not mime:
-            mime = "application/octet-stream"
+        mime = result[1]
+        if not isinstance(mime, str) or not mime:
+            return [0, "", b"", "{}", 0]
         data = result[2]
         if isinstance(data, str):
             data = data.encode("utf-8")
@@ -459,16 +481,21 @@ def proxy_video(sid, target_url):
         if not isinstance(data, bytes):
             return [0, "", b"", "{}", 0]
         headers = {}
-        if len(result) >= 4 and isinstance(result[3], dict):
+        if len(result) >= 4:
+            if not isinstance(result[3], dict):
+                return [0, "", b"", "{}", 0]
             headers = {str(k): str(v) for k, v in result[3].items()}
         code = 0
         if len(result) >= 5:
             try:
                 code = int(result[4])
             except Exception:
-                code = 0
-        if code not in (0, 2, 3):
-            code = 0
+                return [0, "", b"", "{}", 0]
+            if code not in (0, 2, 3):
+                return [0, "", b"", "{}", 0]
+        # code=2/3：data 就是要 302 到的地址，空串等于没目标，直接判错。
+        if code in (2, 3) and not data:
+            return [0, "", b"", "{}", 0]
         # code=2/3：data 就是要 302 到的地址，不做清单改写与大小检查。
         if code in (2, 3):
             return [status, mime, data, _to_json(headers), code]
@@ -494,13 +521,22 @@ def proxy_video(sid, target_url):
 
 
 def reset(rule_path=""):
-    """清掉缓存（规则文件更新后调用）。空串=清全部。"""
+    """清掉缓存（规则文件更新后调用）。空串=清全部。
+
+    GPT 复审 F1：顺带注销该规则的代理 sid（旧实例随旧 sid 一起释放，
+    不再强引用留存）。在播的旧 sid 请求随后走错误标记→Kotlin 302
+    回直链，不断播，只丢去广告。
+    """
     if rule_path:
         _spiders.pop(rule_path, None)
         _book_spiders.pop(rule_path, None)
+        for _sid, (_rp, _oi) in list(_proxy_sids.items()):
+            if _rp == rule_path:
+                _proxy_sids.pop(_sid, None)
     else:
         _spiders.clear()
         _book_spiders.clear()
+        _proxy_sids.clear()
     return _to_json({"ok": True})
 
 
@@ -518,6 +554,10 @@ def reset_zip(zip_name):
     for k in doomed:
         _spiders.pop(k, None)
         _book_spiders.pop(k, None)
+    # GPT 复审 F1 同类：压缩包内条目的 sid 一并注销。
+    for _sid, (_rp, _oi) in list(_proxy_sids.items()):
+        if _rp in doomed:
+            _proxy_sids.pop(_sid, None)
     return _to_json({"ok": True})
 
 
@@ -561,6 +601,12 @@ def _load_book_spider(rule_path):
         inst.init("")
     except Exception:
         pass
+    # 1.5.2 GPT 复审 F6 同类：书源实例也发一把 RLock，book_call 内串行
+    # （书源规则同样有实例 Session/属性，并发会串状态）。
+    try:
+        inst._proxy_lock = threading.RLock()
+    except Exception:
+        pass
     _book_spiders[rule_path] = inst
     return inst
 
@@ -584,7 +630,10 @@ def book_call(rule_path, method, args_json):
                 filtered = {k: v for k, v in args.items() if k in accepted}
         except (ValueError, TypeError):
             filtered = args
-        result = fn(**filtered)
+        # 1.5.2 GPT 复审 F6 同类：书源调用也走同实例锁。
+        lock = getattr(spider, "_proxy_lock", None) or _proxy_fallback_lock
+        with lock:
+            result = fn(**filtered)
         return _to_json({"ok": True, "data": result})
     except Exception as e:
         return _to_json(
