@@ -36,6 +36,18 @@
 -keep class com.google.gson.** { *; }
 -keepattributes Signature, InnerClasses, EnclosingMethod
 
+# ---------- OkHttp / Okio / Jsoup（Java spider jar 依赖，v1.5.0） ----------
+# 2026-11-29 日志＋1.4.35 包 dexdump 实证：release 开 R8 后 okhttp3/okio/jsoup
+# 在 dex 里全被改名，jar 里按原名链接的 csp_ 子类报 Failed resolution of:
+# Lokhttp3/OkHttpClient（csp_PanWebShare、csp_Bili、csp_YGP 首页/分类 0 条）。
+# DexClassLoader 父类本就是壳子自己的 classloader，共享没问题，只差名字被改。
+# 同款先例：Spider 基类（v0.42.0）、gson 已 keep。只留名、不增代码。
+# 审码：GPT 有条件通过、TA 通过（均不建议顺手 keep kotlin Intrinsics；
+# 三个涉事 jar 实测只引用 okhttp3/okio/gson，kotlin 引用为 0）。
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class org.jsoup.** { *; }
+
 # ---------- libmpv（dev.jdtech.mpv AAR，JNI） ----------
 -keep class dev.jdtech.mpv.** { *; }
 -keepclasseswithmembernames class * {
