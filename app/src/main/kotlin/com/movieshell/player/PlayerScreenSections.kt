@@ -1,6 +1,7 @@
 package com.movieshell.player
 
 import com.movieshell.util.safeIndex
+import com.movieshell.data.source.PyLocalProxyServer
 
 /**
  * Q1 播放器拆分（由 q1q3-muse 移植到 ui-v5，纯搬移、行为不变）：
@@ -303,6 +304,9 @@ internal fun savePlayerProgress(
     sourceType: String = "",
     sourceKey: String = "",
 ) {
+    // TA 复审 M8：代理地址的端口与 token 每次启动都变，直接存会让
+    // 「继续观看」打开死链、vodId 为空时身份键也对不上；先还原成直链再存。
+    val storedUrl = PyLocalProxyServer.unwrap(url)
     val position = EngineHost.currentPosition()
     // v1.3.21 H12：duration 只读一次传入——位置与时长两次读之间切了
     // 引擎/换了片，两值会对不上号。
@@ -313,18 +317,18 @@ internal fun savePlayerProgress(
     // durationMs=0、positionMs>0 的永久 0 进度记录；沿用旧记录的 duration，不覆盖。
     val effectiveDuration = if (!isLive && duration <= 0L) {
         runCatching {
-            val identity = historyIdentityKey(sourceType, sourceKey, vodId.orEmpty(), episodeIndex, url, if (isLive) "live" else "vod")
+            val identity = historyIdentityKey(sourceType, sourceKey, vodId.orEmpty(), episodeIndex, storedUrl, if (isLive) "live" else "vod")
             HistoryStore.getHistory(context).firstOrNull {
                 historyIdentityKey(it.sourceType, it.sourceKey, it.vodId, it.episodeIndex, it.url, it.kind) == identity
             }?.durationMs ?: 0L
         }.getOrDefault(0L)
     } else duration
     // v1.1.31：健康分记账——播出进度即成功（同地址 10 分钟内只记一次）
-    if (!isLive && sourceKey.isNotBlank()) SourceHealthStore.recordPlaySuccessOnce(url, sourceKey)
+    if (!isLive && sourceKey.isNotBlank()) SourceHealthStore.recordPlaySuccessOnce(storedUrl, sourceKey)
     HistoryStore.saveProgress(
         context = context,
         title = title,
-        url = url,
+        url = storedUrl,
         positionMs = if (isLive) 0L else position,
         durationMs = effectiveDuration,
         kind = if (isLive) "live" else "vod",

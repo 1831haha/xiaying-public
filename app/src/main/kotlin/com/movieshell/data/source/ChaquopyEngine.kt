@@ -195,8 +195,8 @@ object ChaquopyEngine : PyEngine {
 
     /**
      * 1.5.2：设置页灰度开关回调（SniffConfig.update 之后调）。只失效已推送
-     * 标记，不停服务——关：下次 python() 把基址清掉，规则走直链；在播的
-     * 代理流不受影响。开：下次 python() 现起服务并重推基址。
+     * 标记，不停服务——下次 python() 按开关重设直通模式并重推基址（基址
+     * 本身不变，一般不重复推）；在播的代理流不受影响。
      * 解释器已启动时立刻重推一次。
      */
     fun refreshPyLocalProxyInjection() {
@@ -208,14 +208,16 @@ object ChaquopyEngine : PyEngine {
         }
     }
 
-    /** 1.5.2：按开关重算待注入基址（python() 的前置点，见 python()）。 */
+    /**
+     * 1.5.2：按开关重算待注入基址（python() 的前置点，见 python()）。
+     * TA 复审 M13：开关关 ≠ 不注入——服务照起、基址照推，开关只把服务
+     * 切成直通模式（302 回直链）。旧写法关开关就推空串，规则照旧拼出
+     * "&url=https://…" 被白名单拒绝，等于回到 1.5.1 的病态，不是“回直链”。
+     */
     private fun ensureLocalProxyInjectedBeforeStart(ctx: Context) {
         SniffConfig.ensureLoaded(ctx)
-        pendingLocalProxyBase = if (!SniffConfig.pyLocalProxyEnabled) {
-            ""
-        } else {
-            PyLocalProxyServer.ensureStarted() ?: ""
-        }
+        PyLocalProxyServer.setPassThrough(!SniffConfig.pyLocalProxyEnabled)
+        pendingLocalProxyBase = PyLocalProxyServer.ensureStarted() ?: ""
     }
 
     fun init(context: Context) {

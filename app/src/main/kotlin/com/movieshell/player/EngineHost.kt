@@ -9,6 +9,7 @@ import android.os.SystemClock
 import androidx.media3.common.PlaybackException
 import androidx.media3.ui.PlayerView
 import com.movieshell.core.log.LogBus
+import com.movieshell.data.source.PyLocalProxyServer
 import com.movieshell.data.source_mgr.ClashProxy
 import com.movieshell.data.store.LiveStore
 import com.movieshell.domain.model.PlayerEngine
@@ -221,7 +222,7 @@ object EngineHost {
             MagnetRemote.cancelAsync(context)
         }
         if (!isPlayableUrl(url)) {
-            LogBus.w("Play", "播放地址非法，已拒绝：${url.take(80)}")
+            LogBus.w("Play", "播放地址非法，已拒绝：${PyLocalProxyServer.unwrap(url).take(80)}")
             // v0.106.0：NBY-XMYAES 这类源返回的加密/自定义 scheme 串解不了也播不了，
             // 别只说"无效"让用户懵——说清楚是"该源返回的地址格式暂不支持"
             val msg = if (url.isBlank()) "未获取到播放地址"

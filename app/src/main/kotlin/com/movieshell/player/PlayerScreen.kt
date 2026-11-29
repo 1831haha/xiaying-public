@@ -14,6 +14,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.SystemClock
 import com.movieshell.data.source.EmbyApi
+import com.movieshell.data.source.PyLocalProxyServer
 import com.movieshell.data.source_mgr.ClashProxy
 import com.movieshell.data.source_mgr.DrpySourceManager
 import com.movieshell.data.source_mgr.SiteRepository
@@ -1238,7 +1239,7 @@ fun PlayerScreen(
             // v1.3.21 H3：Referer 置空串是“显式清掉”信号——直接删键会
             // 被 withSiteDefaults 当成“没给”又补回默认 Referer。
             lastHeaders = lastHeaders + ("Referer" to "")
-            LogBus.i("Player", "播放失败，自动清除 Referer 重试：$playUrl")
+            LogBus.i("Player", "播放失败，自动清除 Referer 重试：${PyLocalProxyServer.unwrap(playUrl)}")
             scope.launch {
                 if (myGen != failureGen || urlAtEntry != playUrl || EngineHost.backgrounded) return@launch
                 val ok = playCurrentUrl(
@@ -1892,7 +1893,7 @@ fun PlayerScreen(
                                         // 直接删键会被 withSiteDefaults 当成“没给”又补回默认。
                                         val noRefHeaders = lastHeaders + ("Referer" to "")
                                         lastHeaders = noRefHeaders
-                                        LogBus.i("Player", "清除 Referer 后重试：$playUrl")
+                                        LogBus.i("Player", "清除 Referer 后重试：${PyLocalProxyServer.unwrap(playUrl)}")
                                         val sub = runCatching { currentSubtitleUrl() }.getOrNull()
                                         val ok = EngineHost.play(
                                             context, playUrl, headers = noRefHeaders,

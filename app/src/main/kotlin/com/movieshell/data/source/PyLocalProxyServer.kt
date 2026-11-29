@@ -4,6 +4,7 @@ import android.util.Log
 import com.movieshell.core.log.LogBus
 import com.movieshell.player.MagnetStreamLogic
 import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Response
 import java.io.ByteArrayInputStream
 import java.net.InetAddress
@@ -27,6 +28,9 @@ import kotlinx.serialization.json.jsonObject
  *   不认未注册项，TOCTOU 也躲不掉）。
  * - 随 PY 引擎首次使用启动（ChaquopyEngine.python() 前置），进程内常驻
  *   到进程结束；bind 失败不抛，调用方注入空串、规则走直链降级。
+ *   开关关时服务进直通模式（只验 token、不调桥，直接 302 回直链），
+ *   不推空串——推空串会让规则拼出 "&url=https://…" 被白名单拒绝，
+ *   等于回到 1.5.1 的病态（TA 复审 M13）。
  * - 规则身份用随机 sid（桥侧发，见 pyspider_bridge._proxy_sids），
  *   不拼规则路径（中文、+、& 会把缓存键搞丢）；请求再带每进程随机
  *   token（query 参数，常量时间比较，不写日志），防本机其它应用蹭用。
@@ -78,9 +82,43 @@ object PyLocalProxyServer {
     @Volatile
     private var baseUrl: String? = null
 
+    /**
+     * TA 复审 M13：开关关 ≠ 不注入。关掉时规则照旧拼出代理地址，服务
+     * 改走直通模式——只验 token、不调桥，直接 302 回原始直链，播放器
+     * 播的就是直链（壳子自己的 AdFiltering 仍会对直链过滤）。开关只
+     * 决定“规则去广告与否”，不决定服务起不起、基址推不推。
+     */
+    @Volatile
+    private var passThrough = false
+
+    fun setPassThrough(value: Boolean) {
+        passThrough = value
+    }
+
     /** GPT 复审 F9：只看 baseUrl != null 不够——服务异常死亡后旧基址还在，
      * 调用方会继续注入一个连不上的端口。按线程实际存活检查。 */
     fun isRunning(): Boolean = server?.isAlive() == true && baseUrl != null
+
+    /**
+     * TA 复审 M8：把代理地址还原成原始直链，供播放历史落库与身份键用。
+     * 代理 URL 的端口与 token 每次启动都变，直接存会让「继续观看」
+     * 打开死链、vodId 为空时身份键也对不上。非代理地址或解析失败原样返回。
+     */
+    fun unwrap(url: String): String {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url
+        val host = uri.host?.lowercase() ?: return url
+        if (host != "127.0.0.1" && host != "::1" && host != "localhost") return url
+        if ((uri.path ?: "/") != "/proxy") return url
+        val rawQuery = uri.rawQuery ?: return url
+        if (!rawQuery.contains("$PROXY_MARKER=1")) return url
+        val rawTarget = when {
+            rawQuery.startsWith("url=") -> rawQuery.removePrefix("url=")
+            rawQuery.contains("&url=") -> rawQuery.substringAfter("&url=")
+            else -> return url
+        }
+        if (rawTarget.isBlank()) return url
+        return decodeTargetOnce(rawTarget) ?: url
+    }
 
     /**
      * 幂等启动。成功返回注入基址
@@ -149,11 +187,19 @@ object PyLocalProxyServer {
             return text(NanoHTTPD.Response.Status.FORBIDDEN, "forbidden")
         }
         val sid = params["sid"].orEmpty()
-        // 目标地址只在不以 http(s):// 开头时 decode 一次（规则拼的可能
-        // 是 quote 编码过的整串）；localProxy 自己还会 unquote 一次，
-        // 传给桥的永远是 &url= 后整段原文，不在这里二次解码。
+        // TA 复审 M3：目标地址在这里 decode 一次再传给桥——TVBox 的
+        // localProxy 拿到的是解码后的地址，不 unquote 的规则也能用；
+        // 榴莲自己的 unquote 对解码后的地址是 no-op。旧写法传编码原文，
+        // quote 过的目标地址在不 unquote 的规则里取流失败、每次 302 直链，
+        // 去广告等于没开。
         val target = decodeTargetOnce(rawTarget)
             ?: return text(NanoHTTPD.Response.Status.BAD_REQUEST, "bad url")
+        // TA 复审 M13 直通模式：开关关时不调桥，直接 302 回直链。
+        // token 照验（不做开放重定向）；不取流就不用验目标、不用占槽。
+        if (passThrough) {
+            redirectCount.incrementAndGet()
+            return redirect302(target)
+        }
         if (!isAllowedTarget(target)) {
             Log.w(TAG, "拒绝代理目标（非公网地址）: ${hostOf(target)}")
             return text(NanoHTTPD.Response.Status.FORBIDDEN, "forbidden")
@@ -165,7 +211,7 @@ object PyLocalProxyServer {
             return r
         }
         try {
-            val result = runBlocking { ChaquopyEngine.fetchProxyVideo(sid, rawTarget) }
+            val result = runBlocking { ChaquopyEngine.fetchProxyVideo(sid, target) }
             return buildResponse(session, target, result)
         } finally {
             proxySlots.release()
@@ -273,6 +319,7 @@ object PyLocalProxyServer {
             val r = NanoHTTPD.newFixedLengthResponse(
                 status, mime, ByteArrayInputStream(ByteArray(0)), len,
             )
+            r.addHeader("Accept-Ranges", "bytes")
             if (range != null) {
                 r.addHeader("Content-Range", "bytes ${range.start}-${range.end}/${body.size}")
             }
@@ -289,6 +336,7 @@ object PyLocalProxyServer {
                 NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime,
                 ByteArrayInputStream(slice), slice.size.toLong(),
             )
+            r.addHeader("Accept-Ranges", "bytes")
             r.addHeader("Content-Range", "bytes $start-$end/${body.size}")
             copySafeHeaders(r, headers)
             if (isPlaylist) r.addHeader("Cache-Control", "no-store")
@@ -298,6 +346,7 @@ object PyLocalProxyServer {
             NanoHTTPD.Response.Status.OK, mime,
             ByteArrayInputStream(body), body.size.toLong(),
         )
+        r.addHeader("Accept-Ranges", "bytes")
         copySafeHeaders(r, headers)
         // M5：清单加 Cache-Control: no-store（分片不经过这里，不受影响）。
         if (isPlaylist) r.addHeader("Cache-Control", "no-store")
