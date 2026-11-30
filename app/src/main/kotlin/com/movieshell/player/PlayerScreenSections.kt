@@ -121,6 +121,9 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import com.movieshell.ui.theme.V5
+import com.movieshell.ui.theme.rememberNeonFlowFraction
+import com.movieshell.ui.theme.rememberReducedMotion
+import androidx.compose.ui.graphics.Brush
 import com.movieshell.ui.components.V5Chip
 
 /** 手势：亮度每步调节量（0~1） */
@@ -208,6 +211,8 @@ internal fun fmtTime(ms: Long): String {
  * 贴近视频底边（用户反馈"进度条太高卡视角"）。weight 等 RowScope 修饰由调用
  * 方通过 modifier 传进来，组件内部不需要 RowScope。绘制沿用 v0.84.0 的
  * 3dp 细线 + 主题色小圆点 thumb，拖动行为与旧内联实现一致（28dp 仍可正常拖）。
+ * v1.5.4：NEON GLASS 2.0 流动光带——已播段 primary→secondary 渐变 + 低亮辉光 +
+ * 一个沿已播段缓慢移动的亮点（2.8 秒循环；减动效时亮点静止在已播末端）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 
@@ -240,7 +245,12 @@ internal fun PlayerSeekBar(
                     else ((sliderState.value - r.start) / span).coerceIn(0f, 1f)
                 }
                 // Canvas 的 onDraw 不是 @Composable 上下文，主题色必须在外层先取出来。
-                val trackPrimary = MaterialTheme.colorScheme.primary
+                // v1.5.4：流动亮点相位也在外层取（减动效时为 0，亮点静止在已播末端）。
+                val reducedMotion = rememberReducedMotion()
+                val flowFraction = rememberNeonFlowFraction(reducedMotion)
+                val cs = MaterialTheme.colorScheme
+                val trackPrimary = cs.primary
+                val trackSecondary = cs.secondary
                 // v0.294.13：轨道容器与 Slider 同高，与 thumb 共用垂直中线
                 Box(
                     modifier = Modifier
@@ -262,13 +272,46 @@ internal fun PlayerSeekBar(
                             strokeWidth = w,
                             cap = StrokeCap.Round,
                         )
-                        drawLine(
-                            color = trackPrimary.copy(alpha = 0.9f),
-                            start = Offset(0f, y),
-                            end = Offset(size.width * fraction, y),
-                            strokeWidth = w,
-                            cap = StrokeCap.Round,
-                        )
+                        if (fraction > 0f) {
+                            val playedEnd = size.width * fraction
+                            // 辉光底层：加粗、低透明，衬出已播段。
+                            drawLine(
+                                color = trackPrimary.copy(alpha = 0.22f),
+                                start = Offset(0f, y),
+                                end = Offset(playedEnd, y),
+                                strokeWidth = 9.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                            // 已播段：primary 冰蓝 → secondary 紫的流动渐变。
+                            drawLine(
+                                brush = Brush.linearGradient(
+                                    0f to trackPrimary.copy(alpha = 0.95f),
+                                    1f to trackSecondary.copy(alpha = 0.95f),
+                                    start = Offset(0f, y),
+                                    end = Offset(playedEnd, y),
+                                ),
+                                start = Offset(0f, y),
+                                end = Offset(playedEnd, y),
+                                strokeWidth = w,
+                                cap = StrokeCap.Round,
+                            )
+                            // 流动亮点：沿已播段缓慢移动；减动效时静止在已播末端。
+                            // v1.5.4 fix（TA P1-1）：radialGradient 必须显式传 center/radius——
+                            // 不传时 shader 按整个 Canvas（高只有 3dp）生成，半径仅 1.5dp，
+                            // 9dp 的圆采到的几乎全是透明端，亮点根本画不出来。
+                            val spotX = playedEnd * if (reducedMotion) 1f else flowFraction
+                            val spotRadius = 9.dp.toPx()
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0f to Color.White.copy(alpha = 0.9f),
+                                    1f to Color.White.copy(alpha = 0f),
+                                    center = Offset(spotX, y),
+                                    radius = spotRadius,
+                                ),
+                                radius = spotRadius,
+                                center = Offset(spotX, y),
+                            )
+                        }
                     }
                 }
             },
@@ -278,9 +321,16 @@ internal fun PlayerSeekBar(
                 Box(
                     modifier = Modifier
                         .height(28.dp)
-                        .width(12.dp),
+                        .width(20.dp),
                     contentAlignment = Alignment.Center,
                 ) {
+                    // v1.5.4：thumb 外一圈低亮辉光（静态，不随减动效变）。
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                    )
                     Box(
                         modifier = Modifier
                             .size(12.dp)

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.movieshell.ui.theme.NeonGlass
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -36,10 +37,11 @@ internal fun SpeedPickerMenu(
     onDismiss: () -> Unit,
     onPick: (Float) -> Unit,
 ) {
+    // v1.5.4：NEON GLASS 2.0——菜单 24dp 圆角；选中项改全圆胶囊背景。
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(24.dp),
     ) {
         PlayerGestureMath.SPEED_CHOICES.asReversed().forEach { v ->
             val sel = v == current
@@ -55,7 +57,7 @@ internal fun SpeedPickerMenu(
                     { Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary) }
                 } else null,
                 onClick = { onPick(v) },
-                modifier = if (sel) Modifier.background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f))
+                modifier = if (sel) Modifier.background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f), NeonGlass.PillShape)
                 else Modifier,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
             )

@@ -28,8 +28,6 @@ import androidx.compose.material3.FilledTonalButton
 
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 
-import androidx.compose.material.icons.filled.Check
-
 import androidx.compose.material.icons.filled.Tag
 
 import androidx.compose.material.icons.filled.GraphicEq
@@ -45,11 +43,16 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.foundation.lazy.LazyRow
 
 import com.movieshell.ui.theme.V5
+import com.movieshell.ui.theme.NeonGlass
+import com.movieshell.ui.theme.neonFlowBrush
+import com.movieshell.ui.theme.neonGlass
+import com.movieshell.ui.theme.rememberReducedMotion
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.movieshell.player.PlayerUiViewModel
 
 import com.movieshell.ui.components.AppToast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -73,7 +76,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -90,6 +92,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistAddCheck
@@ -104,8 +107,6 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import com.movieshell.ui.components.TechDialog
 import com.movieshell.ui.components.TechTextField
@@ -146,9 +147,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -179,7 +177,6 @@ import com.movieshell.data.store.DownloadTask
 import com.movieshell.data.source_mgr.DrpySourceManager
 import com.movieshell.data.store.FollowStore
 import com.movieshell.data.store.SourceHealthStore
-import com.movieshell.data.store.PlayerSettings
 import com.movieshell.data.store.SearchHistoryStore
 import com.movieshell.core.log.LogBus
 import com.movieshell.core.util.PointerUrl
@@ -194,16 +191,11 @@ import com.movieshell.data.source_mgr.SiteSearchResult
 import com.movieshell.core.util.StoragePaths
 import android.app.Activity
 import android.content.Context
-import android.animation.ValueAnimator
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.content.pm.ActivityInfo
 import com.movieshell.player.MagnetPlayer
 import com.movieshell.player.OrientationSensor
 import com.movieshell.player.PlayResolveScope
 import com.movieshell.player.PlaySession
-import com.movieshell.player.PlayerGestureMath
 import com.movieshell.player.PlayerManager
 import com.movieshell.player.CrossSourceResume
 import com.movieshell.player.EngineHost
@@ -490,11 +482,13 @@ fun DetailScreen(
     // v1.1.19：选集视图——网格（3 列）/列表、正序/倒序，按效果图。
     var epViewGrid by rememberSaveable(vodId) { mutableStateOf(true) }
     var epDesc by rememberSaveable(vodId) { mutableStateOf(false) }
-    // v1.1.19：Tab 栏共享状态——倍速与弹幕开关与播放器内同一条流/同一个开关，
-    // 任一处改，另一处立即跟上；追剧提醒读 FollowStore 的更新检测总开关。
-    val currentSpeed by PlayerSettings.speedFlow(context).collectAsState()
+    // v1.1.19：Tab 栏共享状态——弹幕开关与播放器内同一个开关，任一处改，
+    // 另一处立即跟上；倍速入口已移回播放器内胶囊（见 PlayerScreen）。
+    // 追剧提醒读 FollowStore 的更新检测总开关。
     val danmakuEnabled by com.movieshell.player.danmaku.DanmakuSettings.enabled.collectAsState()
-    var showRateMenu by remember { mutableStateOf(false) }
+    // v1.5.4：Tab 栏齿轮开弹幕设置——与嵌入 PlayerScreen 默认取到的是同一目的地
+    // 作用域的 PlayerUiViewModel 实例（同一 NavBackStackEntry 的 ViewModelStore）。
+    val playerUiVm: PlayerUiViewModel = viewModel()
     // v1.1.19：真实画面尺寸（PlayerManager 流）——信息卡源名行与顶栏清晰度共用；
     // 拿不到时退线路名推测，不编造。
     val realVideoSize by PlayerManager.videoSize.collectAsState()
@@ -571,14 +565,15 @@ fun DetailScreen(
         // v1.1.22：用户反馈仍显大——40dp→34dp、字 14sp→13sp、图标 16dp→14dp。
         // v1.2.3：未选中改毛玻璃（半透底 + 白描边）；选中仍是剧评紫 + 均衡器，
         // 只加紫光阴影——在播集的颜色信号不动。
+        // v1.5.4：NEON GLASS 2.0——选集 chip 改全圆胶囊（在播集紫色信号不动）。
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(34.dp)
-                .then(if (selected) Modifier.shadow(6.dp, RoundedCornerShape(V5.CornerMd), spotColor = Color(0xFFA855F7)) else Modifier)
-                .clip(RoundedCornerShape(V5.CornerMd))
+                .then(if (selected) Modifier.shadow(6.dp, NeonGlass.PillShape, spotColor = Color(0xFFA855F7)) else Modifier)
+                .clip(NeonGlass.PillShape)
                 .background(if (selected) Color(0xFF7B2C9C) else v.surfaceContainerHigh.copy(alpha = 0.6f)) // v1.2.14 E片：选中集白字压 #A855F7 只有 3.96:1，改 #7B2C9C（7.83:1）
-                .border(1.dp, if (selected) Color(0xFFA855F7) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(V5.CornerMd))
+                .border(1.dp, if (selected) Color(0xFFA855F7) else Color.White.copy(alpha = 0.08f), NeonGlass.PillShape)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center,
@@ -840,12 +835,6 @@ fun DetailScreen(
                 )
             }
         }
-    }
-
-    // v1.1.19：倍速——详情页（Tab 栏倍速）改速的唯一入口，与播放器齿轮页同一条路：
-    // PlayerSettings.setSpeed 落盘＋推 speedFlow，播放器里读流的一侧自动跟上。
-    fun applySpeed(v: Float) {
-        PlayerSettings.setSpeed(context, v)
     }
 
     // v1.1.19：快搜——点提交/点热词才搜；搜完把词记进搜索历史（热词跟着变）。
@@ -1126,12 +1115,11 @@ fun DetailScreen(
                         }
                     }
     
-                    // v1.1.19：Tab 栏——吸顶（随列表滚到顶后钉住）；五 Tab 各一个专属色，
-                    // 选中深绿粗字＋下划线 0.38 秒平滑移动；右边三钮：收藏、弹幕、倍速。
+                    // v1.5.4：NEON GLASS 2.0——Tab 栏吸顶（随列表滚到顶后钉住）；五 Tab＋
+                    // 弹幕胶囊＋设置齿轮＋收藏爱心同一行；倍速入口已移回播放器内胶囊。
                     stickyHeader {
                         DetailTabBar(
                             selectedTab = selectedTab,
-                            barBackground = seedColor,
                             onSelect = { tab ->
                                 selectedTabIndex = tab.ordinal
                                 scope.launch { listState.scrollToItem(0) }
@@ -1144,10 +1132,12 @@ fun DetailScreen(
                                     context, !danmakuEnabled,
                                 )
                             },
-                            currentSpeed = currentSpeed,
-                            showRateMenu = showRateMenu,
-                            onRateMenuChange = { showRateMenu = it },
-                            onPickRate = { v -> applySpeed(v) },
+                            // v1.5.4：齿轮开弹幕设置——与嵌入 PlayerScreen 取同一目的地
+                            // 作用域的 PlayerUiViewModel 实例，置 showDanmakuSettings。
+                            onDanmakuSettings = { playerUiVm.showDanmakuSettings = true },
+                            // v1.5.4 fix：播放器未挂载（embeddedUrl 为空）时禁齿轮——
+                            // 否则 flag 置 true 后无人渲染，等播放器挂上才延迟弹窗。
+                            danmakuSettingsEnabled = embeddedUrl.isNotBlank(),
                         )
                     }
 
@@ -1175,11 +1165,14 @@ fun DetailScreen(
                                         ),
                                     ),
                             )
+                            // v1.5.4：NEON GLASS 2.0——信息卡改悬浮玻璃卡（12dp 侧边距、
+                            // 上下 12dp 内边距）；上方 20dp 渐变带保留。
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(v.surfaceContainer)
-                                    .padding(horizontal = V5.Gutter)
+                                    .padding(horizontal = 12.dp)
+                                    .neonGlass()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                                     .height(IntrinsicSize.Max),
                             ) {
                                 if (coverUrl.isNotBlank()) {
@@ -1189,7 +1182,8 @@ fun DetailScreen(
                                         modifier = Modifier
                                             .width(134.dp)
                                             .aspectRatio(2f / 3f)
-                                            .clip(RoundedCornerShape(V5.CornerLg))
+                                            // v1.5.4：NEON GLASS 2.0——海报 20dp 圆角。
+                                            .clip(NeonGlass.PosterShape)
                                             .background(v.surfaceContainerHigh)
                                             .clickable {
                                                 // v1.1.13：点海报播放入口，与顶部播放区共用 playFromPoster。
@@ -1281,7 +1275,8 @@ fun DetailScreen(
                                             typeTags.forEach { tag ->
                                                 Box(
                                                     Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        // v1.5.4：NEON GLASS 2.0——类型标签改全圆胶囊。
+                                                        .clip(NeonGlass.PillShape)
                                                         .background(v.surfaceContainerHigh)
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                 ) {
@@ -1502,271 +1497,283 @@ fun DetailScreen(
                     // 选集：drpy 真实选集优先；“播放线路”段已移到简介正下方（v1.1.13）
                     when {
                         lineEpisodes.isNotEmpty() -> {
+                            // v1.5.4：NEON GLASS 2.0——选集区并为一张悬浮玻璃卡（标题＋网格同卡，
+                            // 12dp 侧边距、卡内 12dp 边距）；滚动定位与点按逻辑原样保留。
                             item {
-                                // v1.1.19：选集标题——“选集 · 第N集”（N = 在播集），右侧工具：
-                                // 跳集（>20 集时保留）、视图切换（网格/列表）、正倒序切换。
-                                val currentEpNo = if (highlightEp in lineEpisodes.indices) highlightEp + 1 else null
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = V5.Gutter, vertical = 8.dp),
+                                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                        .neonGlass()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
                                 ) {
-                                    Text(
-                                        text = if (currentEpNo != null) "选集 · 第${currentEpNo}集" else "选集 · ${lineEpisodes.size} 集",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (lineEpisodes.size > 20) {
-                                        TextButton(onClick = { showJumpDialog = true }) {
-                                            Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("跳集", style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { epViewGrid = !epViewGrid },
-                                        modifier = Modifier.size(44.dp),
+                                    // v1.1.19：选集标题——“选集 · 第N集”（N = 在播集），右侧工具：
+                                    // 跳集（>20 集时保留）、视图切换（网格/列表）、正倒序切换。
+                                    val currentEpNo = if (highlightEp in lineEpisodes.indices) highlightEp + 1 else null
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp),
                                     ) {
-                                        Icon(
-                                            if (epViewGrid) Icons.Filled.GridView else Icons.Filled.List,
-                                            contentDescription = if (epViewGrid) "切换到列表视图" else "切换到网格视图",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        Text(
+                                            text = if (currentEpNo != null) "选集 · 第${currentEpNo}集" else "选集 · ${lineEpisodes.size} 集",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                    }
-                                    IconButton(
-                                        onClick = { epDesc = !epDesc },
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            if (epDesc) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
-                                            contentDescription = if (epDesc) "倒序" else "正序",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                            item {
-                                // v0.68：选集改可滚动网格，自动定位到正在播的集
-                                // v1.1.19：三列网格（效果图口径）；列表视图用同一网格的单列渲染整行；
-                                // 倒序时展示下标反转、点按映射回真实下标；自动定位跟随展示下标。
-                                val cs = MaterialTheme.colorScheme
-                                val epGridState = rememberLazyGridState()
-                                val displayIndices: List<Int> =
-                                    if (epDesc) lineEpisodes.indices.reversed().toList() else lineEpisodes.indices.toList()
-                                LaunchedEffect(highlightEp, lineEpisodes.size, epDesc, epViewGrid) {
-                                    if (lineEpisodes.isNotEmpty()) {
-                                        runCatching {
-                                            val pos = displayIndices.indexOf(highlightEp).coerceAtLeast(0)
-                                            epGridState.scrollToItem(pos)
+                                        if (lineEpisodes.size > 20) {
+                                            TextButton(onClick = { showJumpDialog = true }) {
+                                                Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("跳集", style = MaterialTheme.typography.labelLarge)
+                                            }
                                         }
-                                    }
-                                }
-                                LazyVerticalGrid(
-                                    columns = if (epViewGrid) GridCells.Fixed(context.resources.getInteger(R.integer.episode_grid_columns)) else GridCells.Fixed(1),
-                                    state = epGridState,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = V5.Gutter)
-                                        .heightIn(max = 320.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    items(
-                                        displayIndices.size,
-                                        // v0.188.0：按集身份取 key，不用下标；换线路后下标复用不再串位。
-                                        // Episode 无 id 字段，用线路名加集名加地址拼身份。
-                                        key = { episodeKey(lineEpisodes[displayIndices[it]]) },
-                                    ) { pos ->
-                                        val i = displayIndices[pos]
-                                        val ep = lineEpisodes[i]
-                                        if (epViewGrid) {
-                                            // v0.71.0：已看角标
-                                            EpisodeChip(
-                                                index = i,
-                                                name = ep.name.ifBlank { "第${i + 1}集" },
-                                                // v0.65：高亮跟随实际播放
-                                                selected = highlightEp == i,
-                                                // v0.65：点选集直接播（对标目标界面）
-                                                onClick = { playEpisode(ep, safeLine, i) },
+                                        IconButton(
+                                            onClick = { epViewGrid = !epViewGrid },
+                                            modifier = Modifier.size(44.dp),
+                                        ) {
+                                            Icon(
+                                                if (epViewGrid) Icons.Filled.GridView else Icons.Filled.List,
+                                                contentDescription = if (epViewGrid) "切换到列表视图" else "切换到网格视图",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
-                                        } else {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(V5.CornerLg))
-                                                    .background(if (highlightEp == i) cs.primaryContainer else cs.surfaceContainer.copy(alpha = 0.7f))
-                                                    .border(1.dp, if (highlightEp == i) cs.primary.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(V5.CornerLg))
-                                                    .clickable { playEpisode(ep, safeLine, i) }
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            ) {
-                                                Text(
-                                                    text = ep.name.ifBlank { "第${i + 1}集" },
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = if (highlightEp == i) cs.onPrimaryContainer else cs.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
+                                        }
+                                        IconButton(
+                                            onClick = { epDesc = !epDesc },
+                                            modifier = Modifier.size(44.dp),
+                                        ) {
+                                            Icon(
+                                                if (epDesc) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
+                                                contentDescription = if (epDesc) "倒序" else "正序",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    // v0.68：选集改可滚动网格，自动定位到正在播的集
+                                    // v1.1.19：三列网格（效果图口径）；列表视图用同一网格的单列渲染整行；
+                                    // 倒序时展示下标反转、点按映射回真实下标；自动定位跟随展示下标。
+                                    val cs = MaterialTheme.colorScheme
+                                    val epGridState = rememberLazyGridState()
+                                    val displayIndices: List<Int> =
+                                        if (epDesc) lineEpisodes.indices.reversed().toList() else lineEpisodes.indices.toList()
+                                    LaunchedEffect(highlightEp, lineEpisodes.size, epDesc, epViewGrid) {
+                                        if (lineEpisodes.isNotEmpty()) {
+                                            runCatching {
+                                                val pos = displayIndices.indexOf(highlightEp).coerceAtLeast(0)
+                                                epGridState.scrollToItem(pos)
+                                            }
+                                        }
+                                    }
+                                    LazyVerticalGrid(
+                                        columns = if (epViewGrid) GridCells.Fixed(context.resources.getInteger(R.integer.episode_grid_columns)) else GridCells.Fixed(1),
+                                        state = epGridState,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 320.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        items(
+                                            displayIndices.size,
+                                            // v0.188.0：按集身份取 key，不用下标；换线路后下标复用不再串位。
+                                            // Episode 无 id 字段，用线路名加集名加地址拼身份。
+                                            key = { episodeKey(lineEpisodes[displayIndices[it]]) },
+                                        ) { pos ->
+                                            val i = displayIndices[pos]
+                                            val ep = lineEpisodes[i]
+                                            if (epViewGrid) {
+                                                // v0.71.0：已看角标
+                                                EpisodeChip(
+                                                    index = i,
+                                                    name = ep.name.ifBlank { "第${i + 1}集" },
+                                                    // v0.65：高亮跟随实际播放
+                                                    selected = highlightEp == i,
+                                                    // v0.65：点选集直接播（对标目标界面）
+                                                    onClick = { playEpisode(ep, safeLine, i) },
                                                 )
-                                                if (following && i <= watchedEp && highlightEp != i) {
-                                                    Box(
-                                                        Modifier
-                                                            .size(6.dp)
-                                                            .clip(CircleShape)
-                                                            .background(cs.tertiary),
+                                            } else {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(NeonGlass.CardShape)
+                                                        .background(if (highlightEp == i) cs.primaryContainer else cs.surfaceContainer.copy(alpha = 0.7f))
+                                                        .border(1.dp, if (highlightEp == i) cs.primary.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f), NeonGlass.CardShape)
+                                                        .clickable { playEpisode(ep, safeLine, i) }
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                ) {
+                                                    Text(
+                                                        text = ep.name.ifBlank { "第${i + 1}集" },
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = if (highlightEp == i) cs.onPrimaryContainer else cs.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
                                                     )
-                                                    Spacer(Modifier.width(8.dp))
+                                                    if (following && i <= watchedEp && highlightEp != i) {
+                                                        Box(
+                                                            Modifier
+                                                                .size(6.dp)
+                                                                .clip(CircleShape)
+                                                                .background(cs.tertiary),
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                    }
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                        contentDescription = "播放",
+                                                        tint = cs.onSurfaceVariant,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
                                                 }
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                    contentDescription = "播放",
-                                                    tint = cs.onSurfaceVariant,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
                                             }
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(16.dp))
                             }
                         }
                         episodes.size > 1 -> {
+                            // v1.5.4：NEON GLASS 2.0——选集区并为一张悬浮玻璃卡（标题＋网格同卡，
+                            // 12dp 侧边距、卡内 12dp 边距）；滚动定位与点按逻辑原样保留。
                             item {
-                                // v1.1.19：与第一分支同款标题与工具（在播集、跳集、视图、正倒序）。
-                                val currentEpNo = if (highlightEp in episodes.indices) highlightEp + 1 else null
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = V5.Gutter, vertical = 8.dp),
+                                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                        .neonGlass()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
                                 ) {
-                                    Text(
-                                        text = if (currentEpNo != null) "选集 · 第${currentEpNo}集" else "选集 · ${episodes.size} 集",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (episodes.size > 20) {
-                                        TextButton(onClick = { showJumpDialog = true }) {
-                                            Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("跳集", style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { epViewGrid = !epViewGrid },
-                                        modifier = Modifier.size(44.dp),
+                                    // v1.1.19：与第一分支同款标题与工具（在播集、跳集、视图、正倒序）。
+                                    val currentEpNo = if (highlightEp in episodes.indices) highlightEp + 1 else null
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp),
                                     ) {
-                                        Icon(
-                                            if (epViewGrid) Icons.Filled.GridView else Icons.Filled.List,
-                                            contentDescription = if (epViewGrid) "切换到列表视图" else "切换到网格视图",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        Text(
+                                            text = if (currentEpNo != null) "选集 · 第${currentEpNo}集" else "选集 · ${episodes.size} 集",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                    }
-                                    IconButton(
-                                        onClick = { epDesc = !epDesc },
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Icon(
-                                            if (epDesc) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
-                                            contentDescription = if (epDesc) "倒序" else "正序",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                            item {
-                                // v1.1.19：与第一分支同款三列网格/列表视图；点按按集数取已解析的
-                                // 真实选集直拨，取不到说明该源没有给出可播地址，直接 Toast。
-                                val cs = MaterialTheme.colorScheme
-                                val epGridState = rememberLazyGridState()
-                                val displayIndices: List<Int> =
-                                    if (epDesc) episodes.indices.reversed().toList() else episodes.indices.toList()
-                                LaunchedEffect(highlightEp, episodes.size, epDesc, epViewGrid) {
-                                    if (episodes.isNotEmpty()) {
-                                        runCatching {
-                                            val pos = displayIndices.indexOf(highlightEp).coerceAtLeast(0)
-                                            epGridState.scrollToItem(pos)
+                                        if (episodes.size > 20) {
+                                            TextButton(onClick = { showJumpDialog = true }) {
+                                                Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("跳集", style = MaterialTheme.typography.labelLarge)
+                                            }
                                         }
-                                    }
-                                }
-                                val onPickRaw: (Int) -> Unit = { i ->
-                                    selectedEpisode = i
-                                    val ep = episodes.getOrNull(i)
-                                    if (ep != null) {
-                                        playEpisode(ep, safeLine, i)
-                                    } else {
-                                        AppToast.show(context, "该源未返回可播地址", long = false)
-                                    }
-                                }
-                                LazyVerticalGrid(
-                                    columns = if (epViewGrid) GridCells.Fixed(context.resources.getInteger(R.integer.episode_grid_columns)) else GridCells.Fixed(1),
-                                    state = epGridState,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = V5.Gutter)
-                                        .heightIn(max = 320.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    items(
-                                        displayIndices.size,
-                                        key = { episodeKey(episodes[displayIndices[it]]) },
-                                    ) { pos ->
-                                        val i = displayIndices[pos]
-                                        val ep = episodes[i]
-                                        if (epViewGrid) {
-                                            EpisodeChip(
-                                                index = i,
-                                                name = "第${i + 1}集",
-                                                selected = highlightEp == i,
-                                                onClick = { onPickRaw(i) },
+                                        IconButton(
+                                            onClick = { epViewGrid = !epViewGrid },
+                                            modifier = Modifier.size(44.dp),
+                                        ) {
+                                            Icon(
+                                                if (epViewGrid) Icons.Filled.GridView else Icons.Filled.List,
+                                                contentDescription = if (epViewGrid) "切换到列表视图" else "切换到网格视图",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
+                                        }
+                                        IconButton(
+                                            onClick = { epDesc = !epDesc },
+                                            modifier = Modifier.size(44.dp),
+                                        ) {
+                                            Icon(
+                                                if (epDesc) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
+                                                contentDescription = if (epDesc) "倒序" else "正序",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    // v1.1.19：与第一分支同款三列网格/列表视图；点按按集数取已解析的
+                                    // 真实选集直拨，取不到说明该源没有给出可播地址，直接 Toast。
+                                    val cs = MaterialTheme.colorScheme
+                                    val epGridState = rememberLazyGridState()
+                                    val displayIndices: List<Int> =
+                                        if (epDesc) episodes.indices.reversed().toList() else episodes.indices.toList()
+                                    LaunchedEffect(highlightEp, episodes.size, epDesc, epViewGrid) {
+                                        if (episodes.isNotEmpty()) {
+                                            runCatching {
+                                                val pos = displayIndices.indexOf(highlightEp).coerceAtLeast(0)
+                                                epGridState.scrollToItem(pos)
+                                            }
+                                        }
+                                    }
+                                    val onPickRaw: (Int) -> Unit = { i ->
+                                        selectedEpisode = i
+                                        val ep = episodes.getOrNull(i)
+                                        if (ep != null) {
+                                            playEpisode(ep, safeLine, i)
                                         } else {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(V5.CornerLg))
-                                                    .background(if (highlightEp == i) cs.primaryContainer else cs.surfaceContainer.copy(alpha = 0.7f))
-                                                    .border(1.dp, if (highlightEp == i) cs.primary.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(V5.CornerLg))
-                                                    .clickable { onPickRaw(i) }
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            ) {
-                                                Text(
-                                                    text = ep.name.ifBlank { "第${i + 1}集" },
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = if (highlightEp == i) cs.onPrimaryContainer else cs.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
+                                            AppToast.show(context, "该源未返回可播地址", long = false)
+                                        }
+                                    }
+                                    LazyVerticalGrid(
+                                        columns = if (epViewGrid) GridCells.Fixed(context.resources.getInteger(R.integer.episode_grid_columns)) else GridCells.Fixed(1),
+                                        state = epGridState,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 320.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        items(
+                                            displayIndices.size,
+                                            key = { episodeKey(episodes[displayIndices[it]]) },
+                                        ) { pos ->
+                                            val i = displayIndices[pos]
+                                            val ep = episodes[i]
+                                            if (epViewGrid) {
+                                                EpisodeChip(
+                                                    index = i,
+                                                    name = "第${i + 1}集",
+                                                    selected = highlightEp == i,
+                                                    onClick = { onPickRaw(i) },
                                                 )
-                                                if (following && i <= watchedEp && highlightEp != i) {
-                                                    Box(
-                                                        Modifier
-                                                            .size(6.dp)
-                                                            .clip(CircleShape)
-                                                            .background(cs.tertiary),
+                                            } else {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(NeonGlass.CardShape)
+                                                        .background(if (highlightEp == i) cs.primaryContainer else cs.surfaceContainer.copy(alpha = 0.7f))
+                                                        .border(1.dp, if (highlightEp == i) cs.primary.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f), NeonGlass.CardShape)
+                                                        .clickable { onPickRaw(i) }
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                ) {
+                                                    Text(
+                                                        text = ep.name.ifBlank { "第${i + 1}集" },
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = if (highlightEp == i) cs.onPrimaryContainer else cs.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
                                                     )
-                                                    Spacer(Modifier.width(8.dp))
+                                                    if (following && i <= watchedEp && highlightEp != i) {
+                                                        Box(
+                                                            Modifier
+                                                                .size(6.dp)
+                                                                .clip(CircleShape)
+                                                                .background(cs.tertiary),
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                    }
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                        contentDescription = "播放",
+                                                        tint = cs.onSurfaceVariant,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
                                                 }
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                    contentDescription = "播放",
-                                                    tint = cs.onSurfaceVariant,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
                                             }
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(16.dp))
                             }
                         }
                         else -> {
@@ -1856,7 +1863,12 @@ fun DetailScreen(
                                     }
                                 }
                             }
-                            item { Spacer(Modifier.height(16.dp)) }
+                            // v1.5.4 fix：这处 Spacer 属于 else 分支（无选集空态），不是两张
+                            // 主选集卡之间；空态内容自身无 bottom 间距，同名剧卡又无 top，
+                            // 不补会贴边。上一轮误删过，补回 12dp。
+                            item {
+                                Spacer(Modifier.height(12.dp))
+                            }
                         }
                     }
 
@@ -1864,86 +1876,77 @@ fun DetailScreen(
                     // 后台流式搜、搜到一个源就出现一个；点开进那个源的详情页。
                     // v1.1.19：横向可滑海报卡（96dp 宽、2:3 海报＋剧名＋备注/年份＋源名绿点）；
                     // v1.1.20：搜完为空时不再整区隐藏，留一行“其他源暂无同名剧”。
+                    // v1.5.4：NEON GLASS 2.0——同名剧区并为一张悬浮玻璃卡（标题＋加载行/
+                    // 空态/LazyRow 同卡，12dp 侧边距、卡内 12dp 边距）。
                     if (sameTitleGroups.isNotEmpty() || sameTitleSearching || sameTitleDone) {
                         item {
-                            V5SectionTitle(
-                                title = if (sameTitleGroups.isNotEmpty()) {
-                                    "同名剧 · ${sameTitleGroups.size} 个源"
-                                } else {
-                                    "同名剧"
-                                },
-                                modifier = Modifier.padding(
-                                    horizontal = V5.Gutter,
-                                    vertical = 8.dp,
-                                ),
-                            )
-                        }
-                        if (sameTitleSearching && sameTitleGroups.isEmpty()) {
-                            item {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(
-                                        horizontal = V5.Gutter,
-                                        vertical = 8.dp,
-                                    ),
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                    .neonGlass()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                            ) {
+                                V5SectionTitle(
+                                    title = if (sameTitleGroups.isNotEmpty()) {
+                                        "同名剧 · ${sameTitleGroups.size} 个源"
+                                    } else {
+                                        "同名剧"
+                                    },
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                                if (sameTitleSearching && sameTitleGroups.isEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "正在其他源中查找同名剧…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (!sameTitleSearching && sameTitleGroups.isEmpty() && sameTitleDone) {
                                     Text(
-                                        text = "正在其他源中查找同名剧…",
+                                        text = "其他源暂无同名剧",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                            }
-                        }
-                        if (!sameTitleSearching && sameTitleGroups.isEmpty() && sameTitleDone) {
-                            item {
-                                Text(
-                                    text = "其他源暂无同名剧",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(
-                                        horizontal = V5.Gutter,
-                                        vertical = 8.dp,
-                                    ),
-                                )
-                            }
-                        }
-                        if (sameTitleGroups.isNotEmpty()) {
-                            item {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = V5.Gutter),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    // v1.1.31：健康分排序——稳的源在前
-                                    sameTitleGroups.sortedByDescending { SourceHealthStore.score(it.site.key) }.forEach { group ->
-                                        group.vods.forEach { vod ->
-                                            item(key = "${group.site.key}:${vod.vodId}") {
-                                                SameNameCard(
-                                                    vod = vod,
-                                                    siteName = group.site.name,
-                                                    onClick = {
-                                                        // v1.4.33 S5：手动点同名剧卡片换源，给 5 分钟
-                                                        // 冷却期一个出口——自动换源的会话就此结束，
-                                                        // 下次播失败重新计 3 跳，不再被旧会话拦住。
-                                                        CrossSourceResume.clear()
-                                                        scope.launch {
-                                                            val ok = goDetail(group.site, vod.vodId, onVodClick)
-                                                            if (!ok) {
-                                                                AppToast.show(context, "切源失败，请重试", long = false)
+                                if (sameTitleGroups.isNotEmpty()) {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        // v1.1.31：健康分排序——稳的源在前
+                                        sameTitleGroups.sortedByDescending { SourceHealthStore.score(it.site.key) }.forEach { group ->
+                                            group.vods.forEach { vod ->
+                                                item(key = "${group.site.key}:${vod.vodId}") {
+                                                    SameNameCard(
+                                                        vod = vod,
+                                                        siteName = group.site.name,
+                                                        onClick = {
+                                                            // v1.4.33 S5：手动点同名剧卡片换源，给 5 分钟
+                                                            // 冷却期一个出口——自动换源的会话就此结束，
+                                                            // 下次播失败重新计 3 跳，不再被旧会话拦住。
+                                                            CrossSourceResume.clear()
+                                                            scope.launch {
+                                                                val ok = goDetail(group.site, vod.vodId, onVodClick)
+                                                                if (!ok) {
+                                                                    AppToast.show(context, "切源失败，请重试", long = false)
+                                                                }
                                                             }
-                                                        }
-                                                    },
-                                                )
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(16.dp))
                             }
                         }
                     }
@@ -2589,209 +2592,165 @@ private enum class DetailTab(val label: String, val color: Color) {
 // 右边三钮（收藏爱心实心粉色＝已追剧、弹幕开关开时绿色、倍速文字按钮点一下弹六档
 // 选单，当前档高亮打勾）也是裸按钮，无底无描边；行高仍 40dp，行底一条细分隔线。
 // 减动效时下划线滑动 0ms。
+// v1.5.4：NEON GLASS 2.0（B 图）——Tab 与弹幕合并为同一行：简介/追剧/剧评/推荐/快搜 +
+// 弹幕胶囊开关 + 设置齿轮 + 收藏爱心。Tab 栏本体改为带 12dp 侧边距的悬浮圆角玻璃条，
+// 底部 1dp 分隔线删掉；激活指示改为 28×4dp primary→secondary 渐变胶囊（160ms 滑动，
+// 减动效为 0）；倍速入口已移回播放器内胶囊（见 PlayerScreen），这里不再挂倍速菜单。
 @Composable
 private fun DetailTabBar(
     selectedTab: DetailTab,
-    barBackground: Color,
     onSelect: (DetailTab) -> Unit,
     following: Boolean,
     onToggleFollow: () -> Unit,
     danmakuEnabled: Boolean,
     onToggleDanmaku: () -> Unit,
-    currentSpeed: Float,
-    showRateMenu: Boolean,
-    onRateMenuChange: (Boolean) -> Unit,
-    onPickRate: (Float) -> Unit,
+    onDanmakuSettings: () -> Unit,
+    danmakuSettingsEnabled: Boolean = true,
 ) {
     val reducedMotion = rememberReducedMotion()
     val cs = MaterialTheme.colorScheme
-    // v1.1.22：底色改用种子色——原先不透明主题背景把海报渐变顶部全盖住，
-    // Tab 栏那一块永远是纯底色，背景跟随海报在视觉上从这里就断了。
-    Column(Modifier.fillMaxWidth().background(barBackground)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = V5.Gutter, end = 8.dp, top = 0.dp, bottom = 0.dp),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .neonGlass()
+            .padding(start = 4.dp, end = 4.dp),
+    ) {
+        BoxWithConstraints(
+            Modifier
+                .weight(1f)
+                .height(40.dp),
         ) {
-            // v1.2.17：扁平版——Tab 纯文字，无胶囊底无描边；选中深绿粗字＋短下划线，
-            // 下划线随切 Tab 滑动，0.38 秒；行高仍 40dp。
-            BoxWithConstraints(
+            val tabWidth = maxWidth / 5
+            // v1.5.4 fix：窄屏下指示条不能比 Tab 宽——320dp 屏每 Tab 只剩约 24dp，
+            // 28dp 固定条会算出负偏移压到相邻 Tab 上；取 min 钳住。
+            val barWidth = minOf(28.dp, tabWidth * 0.6f)
+            val barOffset by animateDpAsState(
+                targetValue = tabWidth * selectedTab.ordinal + (tabWidth - barWidth) / 2,
+                animationSpec = tween(durationMillis = if (reducedMotion) 0 else 160),
+                label = "tabBarOffset",
+            )
+            Box(
                 Modifier
-                    .weight(1f)
-                    .height(40.dp),
-            ) {
-                val tabWidth = maxWidth / 5
-                val barWidth = 24.dp
-                val barOffset by animateDpAsState(
-                    targetValue = tabWidth * selectedTab.ordinal + (tabWidth - barWidth) / 2,
-                    animationSpec = tween(durationMillis = if (reducedMotion) 0 else 380),
-                    label = "tabBarOffset",
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .offset(x = barOffset)
-                        .width(barWidth)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF15803D)),
-                )
-                Row(Modifier.fillMaxSize()) {
-                    DetailTab.values().forEach { tab ->
-                        val selected = tab == selectedTab
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable { onSelect(tab) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = tab.label,
-                                color = if (selected) Color(0xFF15803D) else cs.onSurfaceVariant,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = if (selected) 16.sp else 15.sp,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            // v1.2.17：右边三钮也是裸按钮，无底无描边；倍速选单仍挂在这里。
-            Box {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(
-                        onClick = onToggleFollow,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            if (following) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = if (following) "取消追剧" else "追剧",
-                            tint = if (following) Color(0xFFF45B7A) else cs.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleDanmaku,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        DanmakuIcon(enabled = danmakuEnabled)
-                    }
+                    .align(Alignment.BottomStart)
+                    .offset(x = barOffset)
+                    .width(barWidth)
+                    .height(4.dp)
+                    .clip(NeonGlass.PillShape)
+                    .background(cs.neonFlowBrush()),
+            )
+            Row(Modifier.fillMaxSize()) {
+                DetailTab.values().forEach { tab ->
+                    val selected = tab == selectedTab
                     Box(
                         Modifier
-                            .sizeIn(minWidth = 48.dp)
-                            .height(40.dp)
-                            .clickable { onRateMenuChange(true) },
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable { onSelect(tab) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = PlayerGestureMath.speedLabel(currentSpeed),
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
-                            color = cs.onSurface,
+                            text = tab.label,
+                            color = if (selected) cs.primary else cs.onSurfaceVariant,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = if (selected) 16.sp else 15.sp,
                             maxLines = 1,
-                        )
-                    }
-                }
-                DropdownMenu(
-                    expanded = showRateMenu,
-                    onDismissRequest = { onRateMenuChange(false) },
-                ) {
-                    PlayerGestureMath.SPEED_CHOICES.forEach { v ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = PlayerGestureMath.speedLabel(v),
-                                    fontWeight = if (v == currentSpeed) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (v == currentSpeed) cs.primary else cs.onSurface,
-                                )
-                            },
-                            onClick = {
-                                onPickRate(v)
-                                onRateMenuChange(false)
-                            },
-                            trailingIcon = if (v == currentSpeed) {
-                                {
-                                    Icon(
-                                        Icons.Filled.Check,
-                                        contentDescription = "当前倍速",
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
                         )
                     }
                 }
             }
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(cs.outlineVariant),
+        Spacer(Modifier.width(4.dp))
+        // 弹幕胶囊开关：文字 + 34×20dp 自绘拨动开关（M3 Switch 最小 52×32，塞不进胶囊），
+        // 拨钮 160ms 滑动（减动效为 0）；整颗胶囊点按都切换。
+        val thumbOffset by animateDpAsState(
+            targetValue = if (danmakuEnabled) 14.dp else 0.dp,
+            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 160),
+            label = "danmakuSwitchThumb",
         )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .height(28.dp)
+                .clip(NeonGlass.PillShape)
+                .background(if (danmakuEnabled) cs.primary.copy(alpha = 0.18f) else cs.surfaceContainerHighest)
+                .clickable { onToggleDanmaku() }
+                .padding(horizontal = 8.dp),
+        ) {
+            Text(
+                text = "弹幕",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (danmakuEnabled) cs.primary else cs.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(width = 34.dp, height = 20.dp)
+                    .clip(NeonGlass.PillShape)
+                    .background(if (danmakuEnabled) cs.primary else cs.outlineVariant),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(2.dp)
+                        .fillMaxSize(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = thumbOffset)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                }
+            }
+        }
+        IconButton(
+            onClick = onDanmakuSettings,
+            enabled = danmakuSettingsEnabled,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                Icons.Filled.Settings,
+                contentDescription = "弹幕设置",
+                tint = if (danmakuSettingsEnabled) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.38f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        IconButton(
+            onClick = onToggleFollow,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                if (following) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = if (following) "取消追剧" else "追剧",
+                tint = if (following) Color(0xFFF45B7A) else cs.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }
 
-// v1.1.19：弹幕图标——圆角框＋两横线（效果图胶囊里的弹幕开关）；开时绿色、关时灰。
-@Composable
-private fun DanmakuIcon(enabled: Boolean, modifier: Modifier = Modifier) {
-    val color = if (enabled) successGreenText(MaterialTheme.colorScheme.isDark) else MaterialTheme.colorScheme.onSurfaceVariant // v1.2.14 E片：弹幕开态绿 #22C55E 浅色 2.17:1，改 #146C2E（6.22:1）/#3DD68C（9.88:1）
-    Canvas(modifier.size(22.dp)) {
-        val stroke = 2.dp.toPx()
-        drawRoundRect(
-            color = color,
-            style = Stroke(width = stroke),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-        )
-        drawLine(
-            color = color,
-            start = Offset(5.dp.toPx(), size.height * 0.38f),
-            end = Offset(size.width - 5.dp.toPx(), size.height * 0.38f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(5.dp.toPx(), size.height * 0.62f),
-            end = Offset(size.width - 5.dp.toPx(), size.height * 0.62f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-}
+// v1.5.4：弹幕图标已删——Tab 栏改用“弹幕”文字＋自绘拨动开关的胶囊（见 DetailTabBar）。
 
+// v1.5.4：detailGlass 已删——毛玻璃配方收到 ui.theme.NeonGlass.neonGlass()
+// （半透 surfaceContainer + 低透明白描边；大卡片再叠一层 shadow() 柔阴影）。
 // v1.1.19：线路 chip——选中绿底＋绿字（效果图口径）；未选描边＋灰字。
-// v1.2.3：详情页毛玻璃配方（效果图定版）——半透 surfaceContainer + 低透明白描边，
-// 盖在种子色渐变底上透出海报色，和首页/播放页同一套影图风；大卡片再叠一层
-// shadow() 柔阴影（小 tile 不叠，省渲染）。亮色主题下白描边几不可见，卡片仍靠
-// 半透底色 + 阴影成形。
-@Composable
-private fun Modifier.detailGlass(shape: RoundedCornerShape): Modifier {
-    return this
-        .clip(shape)
-        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f))
-        .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
-}
 
 @Composable
 private fun LineChip(text: String, selected: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Box(
         Modifier
-            .then(if (selected) Modifier.shadow(6.dp, RoundedCornerShape(50), spotColor = Color(0xFF22C55E)) else Modifier)
-            .clip(RoundedCornerShape(50))
+            // v1.5.4：NEON GLASS 2.0——线路 chip 形状收进 NeonGlass 全圆胶囊（色值不动）。
+            .then(if (selected) Modifier.shadow(6.dp, NeonGlass.PillShape, spotColor = Color(0xFF22C55E)) else Modifier)
+            .clip(NeonGlass.PillShape)
             .background(if (selected) Color(0xFF15803D) else cs.surfaceContainer.copy(alpha = 0.6f)) // v1.2.14 E片：选中线路 Chip 白字压 #22C55E 只有 2.28:1，改 #15803D（5.02:1）
             .border(
                 1.dp,
                 if (selected) Color(0xFF15803D) else Color.White.copy(alpha = 0.10f),
-                RoundedCornerShape(50),
+                NeonGlass.PillShape,
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -2813,9 +2772,10 @@ private fun SameNameCard(vod: Vod, siteName: String, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(96.dp)
-            .clip(RoundedCornerShape(V5.CornerLg))
+            // v1.5.4：NEON GLASS 2.0——同名剧卡 24dp 圆角（内层海报 8dp 不动）。
+            .clip(NeonGlass.CardShape)
             .background(cs.surfaceContainer.copy(alpha = 0.75f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(V5.CornerLg))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), NeonGlass.CardShape)
             .clickable(onClick = onClick)
             .padding(8.dp),
     ) {
@@ -2915,8 +2875,8 @@ private fun FollowPanel(
         Column(
             Modifier
                 .fillMaxWidth()
-                .shadow(4.dp, RoundedCornerShape(V5.CornerLg))
-                .detailGlass(RoundedCornerShape(V5.CornerLg))
+                .shadow(4.dp, NeonGlass.CardShape)
+                .neonGlass()
                 .padding(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3113,7 +3073,7 @@ private fun FollowPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp)
-                .detailGlass(RoundedCornerShape(V5.CornerLg))
+                .neonGlass()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Icon(
@@ -3648,21 +3608,5 @@ private fun blendColor(from: Color, to: Color, ratio: Float): Color {
     )
 }
 
-// v1.1.19：系统减动效——照抄 V5Components.kt 的 rememberReducedMotion（v0.248.0）：
-// 用平台标准接口（动画时长缩放为 0 或无障碍移除动画时均返回 false），
-// 进页读一次、每次回到前台重读。
-@Composable
-private fun rememberReducedMotion(): Boolean {
-    var reducedMotion by remember { mutableStateOf(!ValueAnimator.areAnimatorsEnabled()) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                reducedMotion = !ValueAnimator.areAnimatorsEnabled()
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    return reducedMotion
-}
+// v1.5.4：rememberReducedMotion 已删——挪到 ui.theme.NeonGlass.kt 共享
+// （系统减动效：动画时长缩放为 0 或无障碍移除动画时均返回 true）。

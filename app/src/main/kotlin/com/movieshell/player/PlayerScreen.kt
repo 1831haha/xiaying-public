@@ -2,6 +2,9 @@ package com.movieshell.player
 
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.movieshell.ui.theme.MediaProgressFill
+import com.movieshell.ui.theme.NeonGlass
+import com.movieshell.ui.theme.neonPlayerGlass
+import androidx.compose.material.icons.filled.List
 
 import androidx.compose.ui.graphics.Brush
 
@@ -137,7 +140,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
@@ -337,6 +347,11 @@ fun PlayerScreen(
     // 进页/切台时从 LiveStore 读一次；播放器内改写后这里同步更新，齿轮页
     // “本台偏好”行与内核 chips 的选中态都读它，不直接读盘。
     var channelPref by remember { mutableStateOf<ChannelPref?>(null) }
+    // v1.5.4 fix：挂载时消费一次弹幕设置 flag——弹窗开着时播放器被卸载，
+    // flag 不会清零，下次挂载会自己弹出来；只在进入组合时跑一次，重组不跑。
+    LaunchedEffect(Unit) {
+        uiVm.showDanmakuSettings = false
+    }
     // v1.4.8 A2：进页/切台时偏好跟台走——有本台比例记它，没有跟全局。
     // 同一 PlayerScreen 实例切台（嵌入页）时 channelId 变了，这里重读，
     // 不用等重建；手动改比例只写盘+改 resizeIndex，不触发本效应重跑。
@@ -2071,9 +2086,11 @@ fun PlayerScreen(
         playUrl.isNotBlank() && !isLive &&
             cfgOrientation == Configuration.ORIENTATION_PORTRAIT
     )
+    // v1.5.4：NEON GLASS 2.0——嵌入 16:9 容器 24dp 圆角（视频与控制层一起裁圆，
+    // 悬浮玻璃栏与诊断浮层都落在圆角内）；全屏/满屏保持满幅，不裁角。
     Box(
         modifier = (if (embedded && !isFullscreen && cfgOrientation != Configuration.ORIENTATION_LANDSCAPE)
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(NeonGlass.CardRadius))
         else Modifier.fillMaxSize()).background(backgroundSeed ?: Color.Black)
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -2222,6 +2239,26 @@ fun PlayerScreen(
                 enabled = danmakuEnabled && !playUrl.isBlank(),
                 isPlaying = isPlaying,
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+        // v1.5.4 fix（TA P0）：视频四角圆角——两引擎都是 SurfaceView（Media3 的
+        // PlayerView 默认 surface_view、libmpv 的 MpvVideoView : SurfaceView），画面由
+        // SurfaceFlinger 单独合成，Compose 的 .clip 裁不到视频层。在视频之上叠一层
+        // 四角遮罩：只画圆角之外的四个角落（EvenOdd），颜色与容器底色一致；Compose
+        // 浮层本身已被外层 clip 裁圆，不会被遮住。只在嵌入 16:9 裁角分支生效。
+        if (embedded && !isFullscreen && cfgOrientation != Configuration.ORIENTATION_LANDSCAPE) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .drawBehind {
+                        val r = NeonGlass.CardRadius.toPx()
+                        val cornerPath = Path().apply {
+                            addRect(Rect(Offset.Zero, size))
+                            addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(r, r)))
+                            fillType = PathFillType.EvenOdd
+                        }
+                        drawPath(cornerPath, backgroundSeed ?: Color.Black)
+                    },
             )
         }
 
@@ -2445,11 +2482,18 @@ fun PlayerScreen(
 
         // v0.27.7：播放中 4 秒无操作自动隐藏控制层（暂停时保持显示）
         // v0.40.0：锁定时不自动隐藏（解锁按钮常显）
-        LaunchedEffect(uiVm.controlsVisible, isPlaying, uiVm.locked, uiVm.gestureScrubMs == null) {
-            if (uiVm.controlsVisible && isPlaying && !uiVm.locked && uiVm.gestureScrubMs == null) {
+        // v1.5.4 fix（TA P1-2）：倍速菜单打开时不自动隐藏——菜单是挂在控制栏里的
+        // Popup，栏一走菜单跟着销毁，但 showSpeedMenu 还残留 true，下次一点画面
+        // 菜单就自己弹出来。showSpeedMenu 进 key：开菜单重启计时、关菜单重计时。
+        LaunchedEffect(uiVm.controlsVisible, isPlaying, uiVm.locked, uiVm.gestureScrubMs == null, showSpeedMenu) {
+            if (uiVm.controlsVisible && isPlaying && !uiVm.locked && uiVm.gestureScrubMs == null && !showSpeedMenu) {
                 delay(4000)
                 uiVm.controlsVisible = false
             }
+        }
+        // v1.5.4 fix（TA P1-2 兜底）：控制层隐藏时清掉倍速菜单状态，防残留。
+        LaunchedEffect(uiVm.controlsVisible) {
+            if (!uiVm.controlsVisible) showSpeedMenu = false
         }
 
         // v0.27.7：中央大播放键——暂停时显示；点后恢复播放并带出控制层
@@ -2466,7 +2510,9 @@ fun PlayerScreen(
                     // v0.292.0 V5：中央播放键 80dp、28 圆角 primaryContainer
                     .size(if (embedded) 64.dp else 80.dp)
                     // v0.294.21：半透明深色底，画面透出来
-                    .background(Color.Black.copy(alpha = 0.42f), RoundedCornerShape(V5.CornerXl)),
+                    // v1.5.4：NEON GLASS 2.0——圆形玻璃底 + 细白光晕描边。
+                    .background(Color.Black.copy(alpha = 0.42f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
             ) {
                 Icon(
                     Icons.Filled.PlayArrow,
@@ -2515,6 +2561,10 @@ fun PlayerScreen(
                 RoundControlButton(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     desc = "返回",
+                    // v1.5.4：NEON GLASS 2.0——返回键玻璃圆底（B 图左上圆钮）。
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.35f), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
                     onClick = {
                         // v1.4.9：短剧模式开着时顶栏返回＝关模式，不要只收全屏
                         // （只收全屏会触发全屏守卫立刻再进全屏，闪一下）。
@@ -2842,7 +2892,10 @@ fun PlayerScreen(
                     .fillMaxWidth()
                     // v0.84.0：半透明，少遮挡画面；用户反馈再调低一点
                     // v0.292.0 V5：底栏改下→上渐隐遮罩（透明 → 黑 60%）
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
+                    // v1.5.4 fix（TA P1-5）：嵌入分支里玻璃栏（scrim 0.55）叠在 60% 黑渐变
+                    // 上合成约 82% 黑，玻璃效果没了——该分支渐变降到 0.25f，让玻璃栏自己
+                    // 压暗；全屏/直播分支保持 0.6f 不动。
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = if (embedded && !isFullscreen && !isLive) 0.25f else 0.6f))))
                     // v0.69.1：嵌入模式收窄底部黑边
                     .padding(horizontal = 12.dp, vertical = if (embedded) 0.dp else 2.dp),
             ) {
@@ -2920,20 +2973,28 @@ fun PlayerScreen(
                     )
                 }
                 }
-                // v1.1.19：详情页竖屏播放区按效果图单行控制——播放/暂停、进度条、
-                // 时间、投屏、全屏一行到底；倍速与弹幕开关已移到详情页 Tab 胶囊，
-                // 选集/上下集直接点页内选集网格，控制行不再重复放。
+                // v1.5.4：NEON GLASS 2.0（B 图）——详情页竖屏点播单行控制（用户定“一行搞定”）：
+                // 时间 + 进度 + 暂停/上一集/下一集/选集/倍速/全屏全塞进悬浮玻璃栏，总高 48dp
+                // （倍速胶囊外层 48dp 触摸区撑高，视觉仍 36dp）。倍速胶囊入口点选弹菜单，
+                // 逻辑不变；弹幕开关与设置齿轮收到 Tab 行，见 DetailScreen.DetailTabBar。
                 // 直播、全屏、独立页仍走下面原有两行式。
                 if (embedded && !isFullscreen && !isLive) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .neonPlayerGlass()
+                            .padding(horizontal = 8.dp),
                     ) {
-                        RoundControlButton(
-                            icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            desc = if (isPlaying) "暂停" else "播放",
-                            onClick = { EngineHost.togglePlayPause() },
-                            size = 44.dp,
+                        Text(
+                            // v1.1.22：用户反馈仍显大——嵌入单行时间字 11sp→10sp（全屏两行式不动）。
+                            // v1.5.4 fix：单行里只留当前时间——“当前 / 总时长”在 360dp 上会把进度条
+                            // 挤到只剩约 30dp，拖不动；总时长在全屏两行式里仍显示。
+                            text = fmtTime(uiVm.gestureScrubMs ?: if (scrubbing) scrubPos else pos),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                            maxLines = 1,
                         )
                         // v1.3.21 L12: 进度条走 0..1 比值——Float 存毫秒在超 4.6 小时
                         // 后丢精度，毫秒保持 Long，只在拖动换算时走比值。
@@ -2950,23 +3011,92 @@ fun PlayerScreen(
                                 EngineHost.seekTo(scrubPos)
                                 scrubbing = false
                             },
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            // v1.1.22：用户反馈仍显大——嵌入单行时间字 11sp→10sp（全屏两行式不动）。
-                            text = "${fmtTime(uiVm.gestureScrubMs ?: if (scrubbing) scrubPos else pos)} / ${fmtTime(dur)}",
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
-                            maxLines = 1,
+                        RoundControlButton(
+                            icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            desc = if (isPlaying) "暂停" else "播放",
+                            onClick = { EngineHost.togglePlayPause() },
+                            size = 36.dp,
                         )
+                        val hasPrev = PlaySession.episodeIndex > 0
+                        val hasNext = PlaySession.currentLine()?.episodes
+                            ?.getOrNull(PlaySession.episodeIndex + 1) != null
+                        RoundControlButton(
+                            icon = Icons.Filled.SkipPrevious,
+                            desc = "上一集",
+                            onClick = {
+                                if (hasPrev) switchEpisode(
+                                    PlaySession.lineIndex,
+                                    PlaySession.episodeIndex - 1,
+                                )
+                            },
+                            tint = if (hasPrev) Color.White else Color.White.copy(alpha = 0.5f),
+                            size = 36.dp,
+                        )
+                        RoundControlButton(
+                            icon = Icons.Filled.SkipNext,
+                            desc = "下一集",
+                            onClick = {
+                                if (hasNext) switchEpisode(
+                                    PlaySession.lineIndex,
+                                    PlaySession.episodeIndex + 1,
+                                )
+                            },
+                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.5f),
+                            size = 36.dp,
+                        )
+                        RoundControlButton(
+                            icon = Icons.Filled.List,
+                            desc = "选集",
+                            onClick = { uiVm.showLines = true },
+                            size = 36.dp,
+                        )
+                        // 倍速胶囊入口：点选弹菜单（持久化、长按 3x、直播隐藏均在原逻辑里）。
+                        // v1.5.4 fix（GPT P1-6）：外层 48dp 触摸区（点按接外层，顺带重置自动隐藏
+                        // 计时），内层 36dp 视觉胶囊；下拉箭头省掉——360dp 上一行已很挤，
+                        // 全屏分支的倍速入口同样只有“1.0X”文字。
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clickable {
+                                    uiVm.controlsVisible = true
+                                    showSpeedMenu = true
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clip(NeonGlass.PillShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), NeonGlass.PillShape)
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "${SPEEDS[speedIndex]}X",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                SpeedPickerMenu(
+                                    expanded = showSpeedMenu,
+                                    current = SPEEDS[speedIndex],
+                                    onDismiss = { showSpeedMenu = false },
+                                    onPick = { v ->
+                                        showSpeedMenu = false
+                                        applySpeed(v)
+                                    },
+                                )
+                            }
+                        }
                         // v1.3.33：投屏未实现，底栏投屏按钮隐藏（顶栏已按“未实现前
                         // 隐藏”处理，底栏保持一致）；DLNA/Cast 真接好后再加回。
-                        // 投屏相关代码本身不动，只是不渲染这个按钮。
                         RoundControlButton(
                             icon = Icons.Filled.Fullscreen,
                             desc = "全屏",
                             onClick = { goFullscreenOnly() },
-                            size = 44.dp,
+                            size = 36.dp,
                         )
                     }
                 }
@@ -2981,7 +3111,11 @@ fun PlayerScreen(
                 if (!(embedded && !isFullscreen && !isLive)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                    // v1.5.4：NEON GLASS 2.0——全屏/独立页/直播的控制行同样包进悬浮玻璃栏。
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .neonPlayerGlass()
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -3029,7 +3163,9 @@ fun PlayerScreen(
                     if (!isLive) {
                         TextButton(
                             // v0.294.21：点击弹出倍速选择（不再循环切换）
-                            onClick = { showSpeedMenu = true },
+                            // v1.5.4 fix（TA P1-2）：点按同时置 controlsVisible = true，
+                            // 重置 4 秒自动隐藏计时；菜单打开期间自动隐藏本身也被拦住。
+                            onClick = { uiVm.controlsVisible = true; showSpeedMenu = true },
                             modifier = Modifier.height(48.dp),
                             contentPadding = PaddingValues(horizontal = 6.dp),
                         ) {

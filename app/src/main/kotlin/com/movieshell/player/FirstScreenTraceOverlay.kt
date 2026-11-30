@@ -1,7 +1,10 @@
 package com.movieshell.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,7 +45,11 @@ fun FirstScreenTraceOverlay(
     Column(
         modifier = modifier
             .padding(top = 4.dp, end = 4.dp)
-            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            // v1.5.4：NEON GLASS 2.0——展开态 24dp 圆角、折叠态全圆胶囊，
+            // 描边白 0.15（与播放器浮层玻璃同口径）；位置与文案不动。
+            .clip(if (collapsed) CircleShape else RoundedCornerShape(24.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(1.dp, Color.White.copy(alpha = 0.15f), if (collapsed) CircleShape else RoundedCornerShape(24.dp))
             .clickable { collapsed = !collapsed }
             .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
