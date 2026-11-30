@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import com.movieshell.ui.theme.LocalUnscaledDensity
 import com.movieshell.ui.music.closeMusicPlayer
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.Icons
 import android.content.Context
+import androidx.activity.ComponentActivity
 import android.net.Uri
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraphBuilder
@@ -76,6 +78,7 @@ import com.movieshell.ui.novel.BookSourceScreen
 import com.movieshell.ui.novel.ExploreAggregateScreen
 import com.movieshell.ui.novel.ExploreScreen
 import com.movieshell.ui.novel.NovelSearchScreen
+import com.movieshell.ui.novel.NovelSearchViewModel
 import com.movieshell.ui.novel.PurifyRulesScreen
 import com.movieshell.ui.novel.SearchBookDetailScreen
 import com.movieshell.ui.novel.SourceGroup
@@ -390,9 +393,21 @@ fun NavGraphBuilder.appDestinations(
                         }
                         // v0.35.0：小说书架（v0.82.0：顶部三 tab 移除，找书/书源改为独立路由）
                         composable("bookshelf") {
+                            val activity = LocalContext.current as ComponentActivity
+                            val novelSearchVm: NovelSearchViewModel = viewModel(activity)
                             BookshelfScreen(
                                 onNovelClick = openReaderChecked,
                                 onManageSourcesClick = { navController.navigate("book_source") },
+                                // v1.5.3：书架顶栏放大镜单独开找书页（GPT v3 独立搜索页）。
+                                // v1.5.3（TA 复审 P1-5）：进页先复位——原内嵌搜索关掉时
+                                // LaunchedEffect(searching) 调 resetSearch()，独立页没了
+                                // 这个复位点，从书架再进会直接看到上次的结果。只在书架
+                                // 点放大镜时复位；详情返回是回栈 pop，不走这里，结果保留。
+                                // launchSingleTop：连点两次放大镜不叠两层。
+                                onOpenSearch = {
+                                    novelSearchVm.resetSearch()
+                                    navController.navigate("novel_search") { launchSingleTop = true }
+                                },
                                 // v1.2.25：书籍详情里的目录行点进目录整页。
                                 onOpenToc = { id -> navController.navigate("novel_toc/$id") },
                                 // v0.98.0：书籍详情里的净化规则快捷入口
@@ -423,6 +438,9 @@ fun NavGraphBuilder.appDestinations(
                                 onManageSources = { navController.navigate("book_source") },
                                 pySourceName = entry.arguments?.getString("pySource")
                                     ?.takeIf { it.isNotBlank() },
+                                // v1.5.3（TA 复审 P2）：书架点放大镜后直接能输——
+                                // 原内嵌搜索打开即聚焦键盘，独立页也要 autoFocus。
+                                autoFocus = true,
                                 // v0.229.0：独立找书页点卡片进书籍信息整页。
                                 onOpenDetail = { group, item ->
                                     navController.navigate(

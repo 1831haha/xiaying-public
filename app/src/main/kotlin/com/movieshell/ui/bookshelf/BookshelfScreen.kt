@@ -8,7 +8,6 @@ import com.movieshell.ui.novel.NovelTokens
 import com.movieshell.ui.novel.SlimGlassBar
 import androidx.compose.material.icons.filled.Tune
 import com.movieshell.core.util.SafeFileName
-import com.movieshell.ui.components.AppSearchBar
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.automirrored.filled.Sort
 import com.movieshell.ui.theme.V5
@@ -21,8 +20,6 @@ import android.provider.OpenableColumns
 import com.movieshell.ui.components.AppDropdownMenu
 import com.movieshell.ui.components.EmptyKind
 import com.movieshell.ui.components.EmptyState
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -47,8 +44,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -92,14 +87,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -116,8 +107,6 @@ import com.movieshell.data.store.BookshelfGroupStore
 import com.movieshell.data.novel.NovelDirectoryFill
 import com.movieshell.data.store.NovelStore
 import com.movieshell.domain.model.NovelSearchResult
-import com.movieshell.ui.novel.NovelSearchScreen
-import com.movieshell.ui.novel.NovelSearchViewModel
 import com.movieshell.ui.novel.SourceGroup
 import com.movieshell.data.store.NovelUpdateInfo
 import com.movieshell.data.store.NovelUpdateStore
@@ -156,6 +145,8 @@ private val shelfIoScope = kotlinx.coroutines.CoroutineScope(
 fun BookshelfScreen(
     onNovelClick: (String) -> Unit = {},
     onManageSourcesClick: () -> Unit = {},
+    // v1.5.3：点顶栏放大镜单独开找书页（GPT v3 独立搜索页），不再书架内嵌切换。
+    onOpenSearch: () -> Unit = {},
     // v0.98.0：书籍详情里的净化规则快捷入口
     onOpenPurifyRules: () -> Unit = {},
     // v0.229.0：内嵌找书点结果卡片进书籍信息整页（由宿主导航）。
@@ -199,12 +190,6 @@ fun BookshelfScreen(
     val batchJsonSources by com.movieshell.data.novel.BookSourceManager.sources.collectAsState()
     val batchPyRules by com.movieshell.data.novel.PyBookSourceManager.rules.collectAsState()
     val batchPyEnabled by com.movieshell.data.novel.PyBookSourceManager.enabled.collectAsState()
-
-    // v0.195.0：书架内直接搜（不用单独找书页）
-    var searching by vm::searching
-    // v0.243.0：找书态按系统返回先回书架——找书只是书架内的一个状态、
-    // 不是导航路由，不拦截时返回会直接 pop 书架路由落到首页；与“取消”同义。
-    BackHandler(enabled = searching) { searching = false }
 
     // 弹窗状态
     var deleteTarget by vm::deleteTarget
@@ -550,7 +535,7 @@ fun BookshelfScreen(
                     title = "我的书架",
                     modifier = Modifier.v5Bleed(V5.Gutter),
                 ) {
-                    GlassIconButton(Icons.Filled.Search, "找书", onClick = { searching = true })
+                    GlassIconButton(Icons.Filled.Search, "找书", onClick = onOpenSearch)
                     Spacer(Modifier.width(NovelTokens.BarActionGap))
                     Box {
                         GlassIconButton(Icons.Filled.MoreVert, "更多", onClick = { showTopMenu = true })
@@ -631,46 +616,6 @@ fun BookshelfScreen(
                 Spacer(Modifier.height(NovelTokens.BarBelowGap))
             }
         // v0.249.0：全部／更新失败不再占一整行页签，收进第 2 行工具栏的筛选菜单。
-        // v0.196.0：搜索框上移到与“找书”同一行——框直接绑活动级搜索 VM
-        // （与内嵌找书页同一份 keyword），回车即搜；VM 与焦点提到分支外，避免条件组合。
-        val searchActivity = LocalContext.current as ComponentActivity
-        val searchVm: NovelSearchViewModel = viewModel(searchActivity)
-        val searchKeyword by searchVm.keyword.collectAsState()
-        val searchFocus = remember { FocusRequester() }
-        // v0.294.55：退出找书态（取消/返回）即复位搜索 VM——活动级 VM 原来只清框词，
-        // 结果留着，下次进找书先看到上一次的结果。
-        LaunchedEffect(searching) { if (!searching) searchVm.resetSearch() }
-        if (searching) {
-            LaunchedEffect(Unit) { searchFocus.requestFocus() }
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // v0.294.6：统一 AppSearchBar（48dp 胶囊；回车/放大镜即搜并收键盘），
-                    // 去掉左侧「找书」大字，框更宽；仍绑活动级 NovelSearchViewModel。
-                    AppSearchBar(
-                        value = searchKeyword,
-                        onValueChange = { searchVm.setKeyword(it) },
-                        placeholder = "找书：书名 / 作者",
-                        onSearch = { searchVm.doSearch() },
-                        focusRequester = searchFocus,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { searching = false }) { Text("取消") }
-                }
-                // v0.279.0：内嵌找书结果不跟浮动底栏抢位置——底部让出底栏高度
-                Box(modifier = Modifier.weight(1f).padding(bottom = dockClearance())) {
-                    NovelSearchScreen(
-                        embedded = true,
-                        autoFocus = false,
-                        hideSearchField = true,
-                        onManageSources = onManageSourcesClick,
-                        onOpenDetail = onOpenDetail,
-                    )
-                }
-            }
-        } else {
         // v0.251.0：分组横滑只在已有自定义分组时出现（没有时不空占一行；新建分组入口在顶栏右侧）。
         // v0.197.0：更新失败页签不看分组，横滑行隐藏。
         if (shelfTab == 0 && shelfGroups.any { it.id != BookshelfGroupStore.GROUP_ALL }) {
@@ -720,7 +665,7 @@ fun BookshelfScreen(
                 ) {
                     item {
                         BookshelfEmptyState(
-                            onFindBook = { searching = true },
+                            onFindBook = onOpenSearch,
                             onImportTxt = { pickTxt.launch("*/*") },
                         )
                     }
@@ -808,7 +753,6 @@ fun BookshelfScreen(
             }
         }
         } // v0.178.0：闭合 PullToRefreshBox
-        } // 闭合 searching else 分支（v0.248.0 修复：原 } else 误配给 searching，属第二重 else）
         }
     }
 

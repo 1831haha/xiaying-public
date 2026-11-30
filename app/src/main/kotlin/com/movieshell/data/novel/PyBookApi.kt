@@ -52,11 +52,27 @@ class PyBookApi(private val engine: PyEngine = ChaquopyEngine) {
     private fun JsonObject.opt(key: String): String =
         (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
-    /** 搜书。 */
+    /** 搜书：信封失败返回空列表（老口径，供目录/详情等调用方；bookInvoke 抛异常时原样外抛，由上层 runCatching 记失败）。 */
     suspend fun search(rulePath: String, key: String): List<NovelSearchResult> {
         val args = buildJsonObject { put("key", key) }.toString()
         val data = envelope(engine.bookInvoke(rulePath, "bookSearch", args)) ?: return emptyList()
-        return (data["list"] as? JsonArray).orEmpty().mapNotNull { e ->
+        return mapSearchList(data)
+    }
+
+    /**
+     * 搜书（信封失败时抛异常，供 searchAllPy 轮次统计区分“失败”与“真没书”）——
+     * TA 复审 P1-3：原来信封失败也回空列表，PY 规则坏了/网断了/桥超时全落
+     * markEmpty，统计的 failed/timeout 在 PY 上永远是 0。
+     */
+    suspend fun searchOrThrow(rulePath: String, key: String): List<NovelSearchResult> {
+        val args = buildJsonObject { put("key", key) }.toString()
+        val data = envelope(engine.bookInvoke(rulePath, "bookSearch", args))
+            ?: throw IllegalStateException("PY 书源返回失败")
+        return mapSearchList(data)
+    }
+
+    private fun mapSearchList(data: JsonObject): List<NovelSearchResult> =
+        (data["list"] as? JsonArray).orEmpty().mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
             val name = o.opt("book_name")
             val id = o.opt("book_id")
@@ -68,7 +84,6 @@ class PyBookApi(private val engine: PyEngine = ChaquopyEngine) {
                 cover = o.opt("cover").ifBlank { null },
             )
         }
-    }
 
     /** 取书详情（含目录）。 */
     suspend fun detail(rulePath: String, bookId: String): BookDetail? {

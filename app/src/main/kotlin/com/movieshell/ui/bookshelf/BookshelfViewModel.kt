@@ -38,7 +38,8 @@ data class ShelfGroup(val id: String, val name: String, val count: Int)
  *
  * 原 BookshelfScreen 顶部 25 个 remember / rememberSaveable 状态搬到这里，用 Compose
  * snapshot 状态承载；界面里 `var books by vm::books` 原名原用法，UI 代码一行没改。
- * - 原 rememberSaveable 的两个（[shelfTab]、[searching]）落 SavedStateHandle，进程重建照样恢复；
+ * - 原 rememberSaveable 的 [shelfTab] 落 SavedStateHandle，进程重建照样恢复；
+ *   （[searching] 已随 v1.5.3 独立搜索页撤掉：放大镜改为导航进找书页，不再书架内嵌切换。）
  * - 原 remember 的状态在每次进入书架时由 [onScreenEnter] 复位到初值（与 remember 的生命周期一致：
  *   离开再回来弹窗、多选、进行态都不残留；视图/排序/分组/失败 id 照旧从 BookshelfGroupStore 重读）；
  *   书目/进度/角标/分组这四份数据不清空，回来先显示上次的、[reload] 读完再替换（少一次空白闪）。
@@ -75,11 +76,6 @@ class BookshelfViewModel(app: Application, private val saved: SavedStateHandle) 
         get() = shelfTabState.intValue
         set(v) { shelfTabState.intValue = v; saved[KEY_TAB] = v }
 
-    private val searchingState = mutableStateOf(saved.get<Boolean>(KEY_SEARCHING) ?: false)
-    var searching: Boolean
-        get() = searchingState.value
-        set(v) { searchingState.value = v; saved[KEY_SEARCHING] = v }
-
     // ---- 多选 ----
     var selectionMode by mutableStateOf(false)
     var selectedIds by mutableStateOf<Set<String>>(emptySet())
@@ -99,7 +95,7 @@ class BookshelfViewModel(app: Application, private val saved: SavedStateHandle) 
 
     /**
      * 进入书架（组合首次进入）时调用：原 remember 状态复位到初值，偏好从盘重读。
-     * 原 rememberSaveable 的 [shelfTab]/[searching] 不动。
+     * 原 rememberSaveable 的 [shelfTab] 不动。
      */
     fun onScreenEnter() {
         importing = false
@@ -268,7 +264,6 @@ class BookshelfViewModel(app: Application, private val saved: SavedStateHandle) 
 
     companion object {
         private const val KEY_TAB = "shelf_tab"
-        private const val KEY_SEARCHING = "shelf_searching"
 
         /** 分组 chip：全部（最前）+ 自定义分组，各带本数。 */
         fun shelfGroups(books: List<Novel>, customGroups: List<BookGroup>): List<ShelfGroup> =

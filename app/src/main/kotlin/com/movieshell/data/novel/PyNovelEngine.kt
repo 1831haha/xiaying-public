@@ -28,6 +28,12 @@ class PyNovelEngine(
     private val rule: PyBookSourceManager.PyBookRule,
 ) : NovelEngine {
 
+    /** PY 搜书结果（供 searchAllPy 轮次统计）：失败与真没书分开，失败不吞成空列表。 */
+    sealed interface SearchOutcome {
+        data class Ok(val books: List<NovelSearchResult>) : SearchOutcome
+        data object Failed : SearchOutcome
+    }
+
     private val sourceKey: String get() = PyBookSourceManager.SOURCE_KEY_PREFIX + rule.name
 
     /** PY 规则无分页（bookSearch 只有一页）：page>1 回空列表（v1.4.27 解缠④）。 */
@@ -110,6 +116,37 @@ class PyNovelEngine(
                 }
                 .getOrDefault(emptyList())
                 .map { it.copy(sourceKey = PyBookSourceManager.SOURCE_KEY_PREFIX + rule.name) }
+        }
+
+        /**
+         * v1.5.3（TA 复审 P1-3）：searchPy 的 runCatching 把一切失败吞成空列表，
+         * searchAllPy 只能记 empty。改走 searchOrThrow：信封失败/桥异常落 Failed，
+         * 只有 ok:true 且 list 为空才算真没书。
+         */
+        suspend fun searchPyOutcome(
+            context: Context,
+            rule: PyBookSourceManager.PyBookRule,
+            keyword: String,
+        ): SearchOutcome {
+            // v1.5.3（GPT 复审轮 P2）：规则文件不存在也是失败——与异常路径一样
+            // 记失败名、写日志，不然 SearchRoundStats 记了 failed，全局失败
+            // 标签却漏掉它，空态会把失败误展示成“没找到书”。
+            val path = PyBookSourceManager.rulePath(context, rule.name) ?: run {
+                NovelSourceEngine.recordSearchFailure(rule.name)
+                LogBus.w(TAG, "PY 书源搜索失败 ${rule.name}: 规则文件不存在")
+                return SearchOutcome.Failed
+            }
+            return try {
+                val books = pyBookApi.searchOrThrow(path, keyword)
+                    .map { it.copy(sourceKey = PyBookSourceManager.SOURCE_KEY_PREFIX + rule.name) }
+                SearchOutcome.Ok(books)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                NovelSourceEngine.recordSearchFailure(rule.name)
+                LogBus.w(TAG, "PY 书源搜索失败 ${rule.name}: ${e.message}")
+                SearchOutcome.Failed
+            }
         }
 
         /** 拉 PY 书源的目录。 */

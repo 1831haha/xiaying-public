@@ -42,9 +42,10 @@ object NovelSearchPipeline {
         context: Context,
         rules: List<PyBookSourceManager.PyBookRule>,
         keyword: String,
+        round: SearchRoundStats? = null,
     ): List<Hit> {
         if (rules.isEmpty()) return emptyList()
-        return NovelSourceEngine.searchAllPy(context, rules, keyword)
+        return NovelSourceEngine.searchAllPy(context, rules, keyword, round)
             .filter { it.second.isNotEmpty() }
             .map { (r, books) -> Hit(pyKey(r), pyName(r), books, isPy = true) }
     }
@@ -56,9 +57,10 @@ object NovelSearchPipeline {
         pyRules: List<PyBookSourceManager.PyBookRule>,
         keyword: String,
         precision: Boolean = false,
+        round: SearchRoundStats? = null,
     ): Flow<Hit> = merge(
-        json = NovelSourceEngine.searchAllFlow(sources, keyword, precision),
-        py = { searchPyGroups(context, pyRules, keyword) },
+        json = NovelSourceEngine.searchAllFlow(sources, keyword, precision, round),
+        py = { searchPyGroups(context, pyRules, keyword, round) },
     )
 
     /** 合流逻辑（与网络无关，单测直接喂假流）。 */

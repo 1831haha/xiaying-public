@@ -10,6 +10,7 @@ import com.movieshell.data.novel.BookSourceManager
 import com.movieshell.domain.model.NovelSearchResult
 import com.movieshell.data.novel.NovelSearchPipeline
 import com.movieshell.data.novel.NovelSourceEngine
+import com.movieshell.data.novel.SearchRoundStats
 import com.movieshell.data.novel.PyBookSourceManager
 import com.movieshell.data.novel.NovelDirectoryFill
 import com.movieshell.data.store.NovelStore
@@ -19,6 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,9 +68,25 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
     private val _precisionSearch = MutableStateFlow(false)
     val precisionSearch: StateFlow<Boolean> = _precisionSearch
 
+    /**
+     * v1.5.3：合并排序视图（与精准开关同款持久化）——默认按源分组，
+     * 用户切到合并排序后记住，下次进找书仍是合并视图；只在用户切换时写盘。
+     */
+    private val _mergeMode = MutableStateFlow(false)
+    val mergeMode: StateFlow<Boolean> = _mergeMode
+
     /** v1.2.24：本轮精准过滤掉的总条数（>0 时界面顶行提示）。 */
     private val _filteredCount = MutableStateFlow(0)
     val filteredCount: StateFlow<Int> = _filteredCount
+
+    /** v1.5.3：本轮搜索统计（null=本轮尚未开始）。引擎层每源定档，UI 不再拼数。 */
+    private val _roundStats = MutableStateFlow<SearchRoundStats.Snapshot?>(null)
+    val roundStats: StateFlow<SearchRoundStats.Snapshot?> = _roundStats
+
+    /** v1.5.3：本轮是否已收到新结果——旧结果留到首批新结果到来才替换，
+     * 失败横幅只在“显示的是上次的结果”时出现。 */
+    private val _newResultsThisRound = MutableStateFlow(false)
+    val newResultsThisRound: StateFlow<Boolean> = _newResultsThisRound
 
     /** v1.2.24：单源加载更多——正在加载下一页的源 key。 */
     private val _loadingMore = MutableStateFlow<Set<String>>(emptySet())
@@ -99,6 +118,24 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
     /** v0.109.0 A4：连续搜索时取消前一次的搜索协程 */
     private var searchJob: Job? = null
 
+    // v1.5.3（GPT 终审轮）：搜索轮次序号——launch 是 eager 的，协程体可能在
+    // `searchJob = launch { … }` 赋值返回之前就同步跑完 finally，那时
+    // searchJob 还指着旧轮，finally 里 `searchJob === myJob` 既不成立、
+    // searchJob 也不为 null，新轮自己的 finally 关不掉 loading，加载行
+    // 会一直亮着。序号在 launch 之前就定好，finally 只认序号，不读
+    // searchJob 字段，就没有这个窗口。
+    private var searchSeq = 0
+
+    // v1.5.3（TA 复审 P0-2，GPT 复审轮 P1 再修）：手动点“停止”的标记——
+    // stopSearch() 先 cancel 再把 searchJob 置 null，协程 catch 跑到时
+    // searchJob === myJob 已不成立，“已停止”快照永远写不进去。改走标记认
+    // 手动停止：catch 里只写快照、不清结果（stopSearch 的旧口径就是
+    // “已出的结果留着”）。但 Boolean 是跨轮次共享的：A 被 B 顶掉后取消
+    // 尚未跑完 catch，用户再停 B，A 的 catch 会先读到 true、把 A 的快照
+    // 写进去并清掉标记，B 的 catch 反而写不出自己的 cancelled 快照。
+    // 所以标记必须绑到具体 Job：只有被手动停止的那个 Job 的 catch 才写快照。
+    private var stoppedJob: Job? = null
+
     /** v0.217.0（F39）：书源载入句柄（init 里启动，doSearch 等它）。 */
     private var loadJob: Job? = null
 
@@ -110,6 +147,7 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         _precisionSearch.value = searchPrefs.getBoolean("precision_search", false)
+        _mergeMode.value = searchPrefs.getBoolean("merge_mode", false)
         // v0.217.0（F39）：载入句柄留下来给 doSearch 等——原来 fire-and-forget，
         // 用户一进页就搜时读到的是空表，误报“没有启用的书源”。
         loadJob = viewModelScope.launch {
@@ -133,6 +171,9 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
             _searched.value = false
             _failedLabel.value = null
             _keyword.value = ""
+            // v1.5.3（TA 复审 P2）：换锁定的源也清本轮统计，别留旧数。
+            _roundStats.value = null
+            _newResultsThisRound.value = false
         }
     }
 
@@ -144,8 +185,20 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
         if (_searched.value) doSearch()
     }
 
+    /** v1.5.3：合并排序切换——写盘持久化；只改视图，不重搜。 */
+    fun setMergeMode(value: Boolean) {
+        if (_mergeMode.value == value) return
+        _mergeMode.value = value
+        searchPrefs.edit().putBoolean("merge_mode", value).apply()
+    }
+
     /** v1.2.24：手动停止搜索（阅读 FAB 停止同款）——已出的结果留着，不清空。 */
     fun stopSearch() {
+        // v1.5.3（GPT 复审轮 P1）：记下被停的是当前这个 Job，catch 里只认它。
+        // v1.5.3（GPT 终审轮 P2）：只有当前真有在跑的 Job 才更新记录——
+        // 连点两次停止时，第二次 searchJob 已是 null，无条件赋值会把第一次
+        // 记下的 Job 清掉，旧轮 catch 就写不出“已停止”快照。
+        if (searchJob != null) stoppedJob = searchJob
         searchJob?.cancel()
         searchJob = null
         _loading.value = false
@@ -205,11 +258,15 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
 
     // v0.231.0：重进找书不留上次记录——清结果＋清已搜标记，在途搜索一并取消，免得旧结果晚一步又填回来。
     fun clearResults() {
+        stoppedJob = null
         searchJob?.cancel()
         searchJob = null
         _results.value = emptyList()
         _searched.value = false
         _failedLabel.value = null
+        // v1.5.3（TA 复审 P2）：复位也要清本轮统计，不然下次进页先闪旧统计。
+        _roundStats.value = null
+        _newResultsThisRound.value = false
     }
 
     /** v0.294.55：离开找书（取消/返回/切走 tab）时整体复位——词、结果、已搜标记一起清，
@@ -278,6 +335,9 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
         refreshHistory()
         // v0.109.0 A4：连续搜索取消前一次——旧慢请求后返回覆盖新结果；try/finally
         // 保证被取消时 loading 也能落下
+        // v1.5.3（GPT 复审轮 P1）：新一轮开始，旧轮的停止标记作废——
+        // 旧轮 catch 再晚到也不能认领本轮的停止。
+        stoppedJob = null
         searchJob?.cancel()
         // v1.1.12：新搜索开始不再先清旧结果——失败时旧结果要留着、顶行明说“显示的是
         // 上次的结果”；成功的新结果回来自然覆盖。失败汇总也在此清掉，旧汇总不串到新一轮。
@@ -289,20 +349,45 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
         _exhaustedGroups.value = emptySet()
         nextPageBySource.clear()
         searchedKeyword = kw
+        // v1.5.3：本轮统计（两分支各建各的，锁定单源总数=1）；catch 里也要读到它。
+        var round: SearchRoundStats? = null
+        // v1.5.3（GPT 终审轮）：轮次序号在 launch 之前定好，finally 只认它。
+        val mySeq = ++searchSeq
         searchJob = viewModelScope.launch {
             val myJob = coroutineContext[Job]
+            // v1.5.3（GPT 复审 P1-2）：统计快照不跟结果 flush 绑死——
+            // 空结果/失败/超时的源不产生结果事件，flushPending 早退就不推快照，
+            // 加载进度会卡在 0/total 直到整轮结束。另起 300ms 节流 ticker 推快照；
+            // Snapshot 是 data class，快照不变 StateFlow 不通知、不重组。
+            // ticker 是 viewModelScope 的平级 job，在 finally 里取消，不拖住本轮协程。
+            val statsTicker = viewModelScope.launch {
+                while (isActive) {
+                    delay(300)
+                    _roundStats.value = round?.snapshot()
+                }
+            }
             try {
                 _loading.value = true
                 _searched.value = true
                 // v0.66.0：锁定单 PY 源 → 只搜它
                 if (locked != null) {
                     // v1.4.27 解缠④：PY 分组走搜书管线（组 key/组名同一份）。
-                    _results.value = NovelSearchPipeline.searchPyGroups(getApplication(), listOf(locked), kw)
-                        .map { SourceGroup(it.key, it.name, it.books) }
+                    // v1.5.3：锁定单源也走轮次统计（总数=1）。
+                    round = SearchRoundStats(1)
+                    _roundStats.value = round?.snapshot()
+                    _newResultsThisRound.value = false
+                    val hits = NovelSearchPipeline.searchPyGroups(getApplication(), listOf(locked), kw, round)
+                    _results.value = hits.map { SourceGroup(it.key, it.name, it.books) }
+                    if (hits.isNotEmpty()) _newResultsThisRound.value = true
+                    _roundStats.value = round?.snapshot()
                 } else {
                     val enabledSources = BookSourceManager.sources.value.filter { it.enabled }
                     val enabledPyRules = PyBookSourceManager.rules.value
                         .filter { it.name in PyBookSourceManager.enabled.value }
+                    // v1.5.3：本轮统计——总数=启用源数，加载中进度即来自这里。
+                    round = SearchRoundStats(enabledSources.size + enabledPyRules.size)
+                    _roundStats.value = round?.snapshot()
+                    _newResultsThisRound.value = false
                     // v1.2.23：流式搜——每源出结果就地追加，不等 2000+ 源全轮跑完；
                     // 首批 1~2 秒即现。v1.1.12 语义保留：旧结果留到首批新结果到来才
                     // 替换；全轮无结果则旧结果照旧留着，只置失败汇总。
@@ -319,18 +404,23 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
                         } else {
                             _results.value + groups
                         }
+                        // v1.5.3：本轮收到新结果——失败横幅不再说“显示的是上次的结果”。
+                        _newResultsThisRound.value = true
                     }
                     fun flushPending() {
                         if (pending.isEmpty()) return
                         append(pending.toList())
                         pending.clear()
                         lastFlushMs = System.currentTimeMillis()
+                        // v1.5.3：每刷一次推一次统计快照，加载中进度实时走。
+                        _roundStats.value = round?.snapshot()
                     }
                     // v1.4.27 解缠④：JSON 流式 + PY 一次性的合流收到 NovelSearchPipeline，
                     // 这里只管节流刷新。PY 组到达即刷（与改版前 append(pyJob.await()) 同效）。
                     NovelSearchPipeline.groups(
                         getApplication(), enabledSources, enabledPyRules, kw,
                         precision = _precisionSearch.value,
+                        round = round,
                     ).collect { hit ->
                         _filteredCount.value += hit.filtered
                         if (hit.books.isNotEmpty()) {
@@ -340,17 +430,37 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     flushPending()
                 }
+            // v1.5.3：收尾再刷一次终值快照。
+            _roundStats.value = round?.snapshot()
             // v1.1.12：搜完读一遍失败汇总——有失败才置标，无失败保持 null。
             _failedLabel.value = NovelSourceEngine.failedSearchLabel()
             } catch (e: CancellationException) {
                 // 被取消（离页复位/新搜索顶掉）不留半截或旧结果；只清自己这一轮，不误清新一轮。
-                if (searchJob === myJob) _results.value = emptyList()
+                // v1.5.3（TA 复审 P0-2，GPT 复审轮 P1）：手动点“停止”时 searchJob
+                // 已是 null，上面的守卫不成立，改认 stoppedJob——只有被停的那个
+                // Job 的 catch 才写“已停止”快照；结果照旧留着。旧轮晚到的 catch
+                // 认不到自己的 Job，既不写快照也不清标记，B 的停止不会被 A 消费。
+                if (stoppedJob === myJob) {
+                    stoppedJob = null
+                    _roundStats.value = round?.snapshot(cancelled = true)
+                }
+                if (searchJob === myJob) {
+                    _results.value = emptyList()
+                }
                 throw e
             } catch (e: Exception) {
                 // v1.1.12：整轮搜书抛异常也不清空旧结果——顶行明说这次失败，显示的是上次的结果。
+                if (searchJob === myJob) _roundStats.value = round?.snapshot()
                 _failedLabel.value = NovelSourceEngine.failedSearchLabel() ?: "搜书失败了"
             } finally {
-                _loading.value = false
+                statsTicker.cancel()
+                // v1.5.3（TA 复审轮顺带，GPT 终审轮再修）：finally 原来无守卫置
+                // loading=false——连续搜两次时，新轮 launch 已内联把 loading
+                // 置 true 并挂起，旧轮的 catch/finally 后跑到会把新轮的加载行/
+                // 停止钮压灭整轮。只认轮次序号：只有本轮仍是最新一轮、或已被
+                // 手动停止/复位（没开新轮）时才落 loading；旧轮晚到不压新轮，
+                // 新轮同步跑完 finally 也能关掉自己的 loading（见 searchSeq）。
+                if (mySeq == searchSeq) _loading.value = false
             }
         }
     }

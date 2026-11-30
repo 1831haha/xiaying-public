@@ -7,6 +7,7 @@ import com.movieshell.domain.model.TestSearchResult
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -443,5 +444,22 @@ class NovelSearchCancelTest {
         val r = withTimeoutOrNull(300L) { NovelSourceEngine.testSearch(source("取消源", "cc"), "斗罗", 30_000L) }
         assertNull(r)
         assertNull(NovelSourceEngine.failedSearchLabel())
+    }
+
+    /**
+     * v1.5.3（TA 复审 P1-2）：收集方中途取消时，已定档的源不能再记一次 aborted——
+     * 100 个快源、只取 1 条就取消收集，定档时 send 抛取消的那些源若 counted
+     * 还在 send 之后，finally 会再记 aborted，done + aborted 就超过总数。
+     * 修法是定档后立刻 counted = true 再 send，本用例约 1 秒内跑完。
+     */
+    @Test
+    fun roundStatsNoDoubleCountWhenCollectorCancels() = runBlocking {
+        val round = SearchRoundStats(100)
+        val sources = (0 until 100).map { source("双计源$it", "dc$it") }
+        val got = NovelSourceEngine.searchAllFlow(sources, "斗罗", round = round).take(1).toList()
+        assertEquals(1, got.size)
+        val snap = round.snapshot()
+        assertEquals("每源恰好定档一次", 100, snap.done + snap.aborted)
+        assertTrue("已定档的源不能超过总数", snap.done <= 100)
     }
 }

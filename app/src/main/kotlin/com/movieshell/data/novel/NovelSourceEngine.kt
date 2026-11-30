@@ -730,27 +730,56 @@ object NovelSourceEngine {
         sources: List<BookSource>,
         keyword: String,
         precision: Boolean = false,
+        // v1.5.3：轮次统计（null=老调用方，行为逐字不变）——每源定档一次：
+        // 有结果 / 无结果 / 失败 / 超时 / 未跑完，UI 不再用全局失败名单拼数。
+        round: SearchRoundStats? = null,
     ): Flow<SourceSearchResult> = channelFlow {
         withTimeoutOrNull(SEARCH_GLOBAL_BUDGET_MS) {
             val jobs = sources.map { s ->
                 launch {
-                    val result = withTimeoutOrNull(SEARCH_SOURCE_TIMEOUT_MS) {
-                        searchSemaphore.withPermit {
-                            runCatching { search(s, keyword, allowGate = false) }
-                                .onFailure {
-                                    // v0.247.0（取消语义）：取消不算源失败——原样抛出，
-                                    // 让协程正常取消（v0.230.0 bookDetail 同款）；否则旧搜索
-                                    // 被取消后仍正常返回空结果，覆盖新搜索的结果。
-                                    if (it is CancellationException) throw it
-                                    // v1.1.12：记一笔失败，搜书页据此区分“真没书”和“搜失败了”。
-                                    failedSearchNames.add(s.name)
-                                    LogBus.w(TAG, "搜索失败 ${s.name}: ${it.message}")
-                                }
-                                .getOrDefault(emptyList())
+                    round?.markStarted()
+                    var counted = false
+                    try {
+                        var searchFailed = false
+                        // v1.5.3（TA 复审 P1-1）：30 秒超时只包真实搜索，不包排队——
+                        // 原来 withTimeoutOrNull 在 withPermit 外面，2000+ 源排队等
+                        // 信号量也算超时，大量源会被误判 timeout 而不是“未跑完”。
+                        val result = searchSemaphore.withPermit {
+                            withTimeoutOrNull(SEARCH_SOURCE_TIMEOUT_MS) {
+                                runCatching { search(s, keyword, allowGate = false) }
+                                    .onFailure {
+                                        // v0.247.0（取消语义）：取消不算源失败——原样抛出，
+                                        // 让协程正常取消（v0.230.0 bookDetail 同款）；否则旧搜索
+                                        // 被取消后仍正常返回空结果，覆盖新搜索的结果。
+                                        if (it is CancellationException) throw it
+                                        // v1.1.12：记一笔失败，搜书页据此区分“真没书”和“搜失败了”。
+                                        searchFailed = true
+                                        failedSearchNames.add(s.name)
+                                        LogBus.w(TAG, "搜索失败 ${s.name}: ${it.message}")
+                                    }
+                                    .getOrDefault(emptyList())
+                            }
                         }
-                    } ?: emptyList()
-                    val (kept, dropped) = applyPrecisionFilter(result, keyword, precision)
-                    if (kept.isNotEmpty() || dropped > 0) send(SourceSearchResult(s, kept, dropped))
+                        if (result == null) {
+                            // 单源 30 秒超时：withTimeoutOrNull 回 null，不算源失败。
+                            round?.markTimeout()
+                            counted = true
+                        } else if (searchFailed) {
+                            round?.markFailed(s.name)
+                            counted = true
+                        } else {
+                            val (kept, dropped) = applyPrecisionFilter(result, keyword, precision)
+                            if (kept.isNotEmpty()) round?.markOk() else round?.markEmpty()
+                            // v1.5.3（TA 复审 P1-2）：定档后立刻 counted = true 再 send——
+                            // send 在下游取消时会抛 CancellationException，counted 仍为
+                            // false 的话 finally 会再记一次 aborted，同一源被计两次。
+                            counted = true
+                            if (kept.isNotEmpty() || dropped > 0) send(SourceSearchResult(s, kept, dropped))
+                        }
+                    } finally {
+                        // 被取消 / 整轮 120 秒截断：没定档的源记“未跑完”，不算失败。
+                        if (!counted) round?.markAborted()
+                    }
                 }
             }
             jobs.joinAll()
@@ -1618,9 +1647,44 @@ object NovelSourceEngine {
         context: Context,
         rules: List<PyBookSourceManager.PyBookRule>,
         keyword: String,
+        // v1.5.3：轮次统计（null=老调用方）。此前既无单源超时也无整轮预算，
+        // 一条卡死的 PY 规则能让整轮永不结束；这里补单源 30 秒超时。
+        round: SearchRoundStats? = null,
     ): List<Pair<PyBookSourceManager.PyBookRule, List<NovelSearchResult>>> = coroutineScope {
         rules.map { r ->
-            async { r to searchSemaphore.withPermit { PyNovelEngine.searchPy(context, r, keyword) } }
+            async {
+                round?.markStarted()
+                var counted = false
+                try {
+                    // v1.5.3（TA 复审 P1-1）：30 秒超时只包真实搜索，不包排队——
+                    // 原来 withTimeoutOrNull 在 withPermit 外面，排队也算超时。
+                    // v1.5.3（TA 复审 P1-3）：改走 searchPyOutcome，失败落 Failed
+                    // 而不是空列表；只有 ok:true 且 list 为空才算真没书。
+                    val outcome = searchSemaphore.withPermit {
+                        withTimeoutOrNull(SEARCH_SOURCE_TIMEOUT_MS) {
+                            PyNovelEngine.searchPyOutcome(context, r, keyword)
+                        }
+                    }
+                    if (outcome == null) {
+                        round?.markTimeout()
+                        counted = true
+                        r to emptyList()
+                    } else when (outcome) {
+                        is PyNovelEngine.SearchOutcome.Failed -> {
+                            round?.markFailed(r.name)
+                            counted = true
+                            r to emptyList()
+                        }
+                        is PyNovelEngine.SearchOutcome.Ok -> {
+                            if (outcome.books.isNotEmpty()) round?.markOk() else round?.markEmpty()
+                            counted = true
+                            r to outcome.books
+                        }
+                    }
+                } finally {
+                    if (!counted) round?.markAborted()
+                }
+            }
         }.awaitAll()
     }
 

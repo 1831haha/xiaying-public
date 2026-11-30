@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import com.movieshell.ui.components.TechDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +47,7 @@ import com.movieshell.domain.model.Chapter
 import com.movieshell.domain.model.Novel
 import com.movieshell.data.novel.BookSourceManager
 import com.movieshell.data.novel.NovelSearchPipeline
+import com.movieshell.data.novel.NovelTitleMatch
 import com.movieshell.data.novel.NovelSourceEngine
 import com.movieshell.data.novel.NovelTocService
 import com.movieshell.domain.model.NovelSearchResult
@@ -86,12 +88,23 @@ fun ChangeSourceDialog(
     // 说成“没搜到”（与找书页的误判同类）；有结果时照常显示结果。
     var loadFailed by remember { mutableStateOf(false) }
 
+    // v1.5.3：换源严格匹配——本轮被书名过滤掉的条数；“显示全部结果”只对
+    // 当前这一轮生效，改关键词即重新严格过滤。
+    var filteredOut by remember { mutableStateOf(0) }
+    var showAll by remember { mutableStateOf(false) }
+
     fun doSearch() {
         val kw = keyword.trim()
         if (kw.isBlank() || searching) return
         keyboard?.hide()
         searching = true
         searched = true
+        // v1.5.3：换源只留书名一致的候选——过滤基准固定当前书名，不跟搜索词走
+        // （改词搜作者名不该把书换掉）；“显示全部结果”只对当前这一轮生效。
+        // 重搜先清空旧组与过滤计数，避免新旧结果混在一起。
+        val showAllNow = showAll
+        groups = emptyList()
+        filteredOut = 0
         scope.launch {
             // v0.217.0（F38）：读管理器实时值，不读组合快照——载入完成到组合
             // 重组有延迟，快照里还是空表，搜出来永远是空。
@@ -106,8 +119,11 @@ fun ChangeSourceDialog(
             }
             // v1.4.27 解缠④：与找书页共用搜书管线（不开精准过滤，与改版前一致）。
             NovelSearchPipeline.groups(context, enabledSources, enabledPy, kw).collect { hit ->
-                if (hit.books.isNotEmpty()) {
-                    groups = currentFirst(groups + ChangeSourceGroup(hit.key, hit.name, hit.books))
+                val kept = if (showAllNow) hit.books
+                else hit.books.filter { NovelTitleMatch.matches(it.title, novel.title) }
+                filteredOut += hit.books.size - kept.size
+                if (kept.isNotEmpty()) {
+                    groups = currentFirst(groups + ChangeSourceGroup(hit.key, hit.name, kept))
                 }
             }
             searching = false
@@ -172,7 +188,13 @@ fun ChangeSourceDialog(
                     // v0.294.6：统一 AppSearchBar（回车/放大镜即搜）
                     AppSearchBar(
                         value = keyword,
-                        onValueChange = { keyword = it },
+                        onValueChange = {
+                            keyword = it
+                            showAll = false
+                            // v1.5.3（TA 复审 P2）：改词后旧的“已过滤 N 条”也要清，
+                            // 不然旧列表上方还挂着上次的过滤数。
+                            filteredOut = 0
+                        },
                         modifier = Modifier.weight(1f),
                         placeholder = "书名",
                         onSearch = { doSearch() },
@@ -192,17 +214,41 @@ fun ChangeSourceDialog(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                // v0.247.0 第 2 轮：载入失败导致的空结果不说“没搜到”。
-                                if (searched) {
-                                    if (loadFailed) "书源加载失败，去书源管理查看" else "没搜到，换个关键词"
-                                } else {
-                                    ""
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            // v1.5.3：空态分三种——书源加载失败 / 搜到了但书名全不一致
+                            // （给“显示全部结果”入口）/ 真没搜到。
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    // v0.247.0 第 2 轮：载入失败导致的空结果不说“没搜到”。
+                                    if (searched) {
+                                        when {
+                                            loadFailed -> "书源加载失败，去书源管理查看"
+                                            filteredOut > 0 -> "搜到 $filteredOut 条，但书名与「${novel.title}」都不一致"
+                                            else -> "没搜到，换个关键词"
+                                        }
+                                    } else {
+                                        ""
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (searched && !loadFailed && filteredOut > 0) {
+                                    Spacer(Modifier.height(8.dp))
+                                    TextButton(onClick = { showAll = true; doSearch() }) {
+                                        Text("显示全部结果")
+                                    }
+                                }
+                            }
                         }
                         else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // v1.5.3：过滤规则可见——只显示书名一致的结果时，告诉用户滤掉了多少条。
+                            if (filteredOut > 0 && !showAll) {
+                                item(key = "filter_hint") {
+                                    Text(
+                                        text = "仅显示书名与「${novel.title}」一致的结果，已过滤 $filteredOut 条",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                             groups.forEach { group ->
                                 item(key = "h_${group.key}") {
                                     Text(
@@ -216,7 +262,11 @@ fun ChangeSourceDialog(
                                         },
                                     )
                                 }
-                                items(group.books.distinctBy { it.remoteId }, key = { "b_${group.key}_${it.remoteId}" }) { book ->
+                                // v1.5.3：组内按作者匹配度降序——同作者在前，作者冲突的排最后。
+                                val sortedBooks = group.books
+                                    .sortedByDescending { NovelTitleMatch.authorRank(it.author, novel.author) }
+                                    .distinctBy { it.remoteId }
+                                items(sortedBooks, key = { "b_${group.key}_${it.remoteId}" }) { book ->
                                     val key = group.key + book.remoteId
                                     AppCard(
                                         modifier = Modifier.fillMaxWidth()
@@ -240,6 +290,15 @@ fun ChangeSourceDialog(
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                // v1.5.3：作者明确冲突的候选保留但标出来，由用户自己选。
+                                                if (NovelTitleMatch.authorRank(book.author, novel.author) == 0) {
+                                                    Text(
+                                                        text = "作者不一致",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
                                                     )
                                                 }
                                             }
