@@ -150,6 +150,10 @@ import com.movieshell.player.HistoryStore
 import com.movieshell.player.historyIdentityKey
 import com.movieshell.player.OrientationSensor
 import com.movieshell.player.PlaySession
+import com.movieshell.player.PlaybackSessionStore
+import com.movieshell.player.fmtTime
+import com.movieshell.player.isCrashResumeCandidate
+import com.movieshell.ui.components.TechDialog
 import com.movieshell.ui.components.V5SectionTitle
 import com.movieshell.ui.components.StatusRing
 import com.movieshell.ui.components.StatusRingState
@@ -399,6 +403,18 @@ fun HomeScreen(
     // v0.266.0：首页继续观看只留最新 5 张（原来 10 张）；历史页与
     // HistoryStore（最多 50 条）按以前模式不变，只改首页展示条数。
     var watchHistory by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
+    // 1.5.7 异常恢复：上次被杀/闪退时没看完的那一条，只在冷启动弹一次。
+    var crashResumeEntry by remember { mutableStateOf<HistoryEntry?>(null) }
+    LaunchedEffect(Unit) {
+        if (PlaybackSessionStore.isDirty(context)) {
+            // 标记只认一次：不管弹不弹，这次都清掉，不反复问。
+            PlaybackSessionStore.clearDirty(context)
+            // 只认最新一条：它是“上次”看的；看完了（≥95%）就不弹，
+            // 不拿更早没看完的旧剧冒充“上次”。
+            crashResumeEntry = HistoryStore.getHistory(context)
+                .firstOrNull()?.takeIf { isCrashResumeCandidate(it) }
+        }
+    }
     fun reloadWatchHistory() {
         watchHistory = HistoryStore.getHistory(context)
             .filter { e ->
@@ -2057,6 +2073,25 @@ fun HomeScreen(
                 footerNote = footerNote,
                 allowedHosts = if (isPySource) emptyList() else hosts,
             )
+        }
+        // 1.5.7 异常恢复：crashResumeEntry 非空即是守卫（TechDialog 本身不带守卫）。
+        crashResumeEntry?.let { entry ->
+            val epText = if (entry.episodeIndex >= 0) "第${entry.episodeIndex + 1}集 " else ""
+            TechDialog(
+                onDismissRequest = { crashResumeEntry = null },
+                title = "上次没看完",
+                subtitle = "上次看到《${entry.title}》${epText}${fmtTime(entry.positionMs)}，要不要继续？",
+                confirmText = "继续播放",
+                onConfirm = {
+                    crashResumeEntry = null
+                    onContinueWatch(
+                        entry.vodId, entry.title,
+                        entry.episodeIndex.coerceAtLeast(0),
+                        entry.sourceType, entry.sourceKey,
+                    )
+                },
+                dismissText = "不用了",
+            ) { }
         }
     } // v0.32.0：闭合 Box（流动光斑垫底）
 }

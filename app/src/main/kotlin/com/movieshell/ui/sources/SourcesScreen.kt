@@ -642,6 +642,41 @@ fun SourcesScreen(
     /** 点播页当前源的完整 site key（"sub:…"），null=未设置 */
     var currentSubSiteKey by remember { mutableStateOf<String?>(null) }
 
+    // 1.5.7 订阅配置回滚：上一份配置存在时才显示“恢复上一份”按钮。
+    var hasPrevSubConfig by remember { mutableStateOf(false) }
+    var showRollbackSubConfirm by remember { mutableStateOf(false) }
+    fun refreshPrevSubConfig() {
+        hasPrevSubConfig = SubSiteStore.hasPrevConfig(context)
+    }
+
+    /** 1.5.7：重读订阅展开缓存（回滚后刷新界面用，与初次加载同一口径）。 */
+    fun reloadSubCaches() {
+        refreshScope.launch {
+            val caches = withContext(Dispatchers.IO) {
+                apiGroup.entries.mapNotNull { e ->
+                    SubSiteStore.getCached(context, e.detail)?.let { e.detail to it }
+                }
+            }
+            subCaches.clear()
+            caches.forEach { (k, v) -> subCaches[k] = v }
+            currentSubSiteKey = withContext(Dispatchers.IO) { SubSiteStore.currentSiteKey(context) }
+            refreshPrevSubConfig()
+        }
+    }
+
+    /** 1.5.7：把订阅配置滚回上一份，成功后重读缓存刷新界面。 */
+    fun doRollbackSubConfig() {
+        refreshScope.launch {
+            val ok = withContext(Dispatchers.IO) { SubSiteStore.rollbackPrevConfig(context) }
+            if (ok) {
+                AppToast.show(context, "已恢复到上一份订阅配置", long = false)
+                reloadSubCaches()
+            } else {
+                AppToast.show(context, "恢复失败：上一份配置不可用", long = true)
+            }
+        }
+    }
+
     /** 解析订阅：下载 TVBox JSON，展开站点并落盘。quiet=true 不弹结果 Toast（多仓子仓自动解析用，避免连环弹） */
     fun parseSubscription(subUrl: String, quiet: Boolean = false) {
         if (subParsing[subUrl] == true) return
@@ -1266,6 +1301,8 @@ fun SourcesScreen(
         }
         caches.forEach { (k, v) -> subCaches[k] = v }
         currentSubSiteKey = withContext(Dispatchers.IO) { SubSiteStore.currentSiteKey(context) }
+        // 1.5.7：初次加载也查一次上一份配置，按钮按需出现。
+        refreshPrevSubConfig()
     }
 
     var showAddDialog by remember { mutableStateOf(false) }
@@ -1420,11 +1457,17 @@ fun SourcesScreen(
             V5SectionTitle(
                 title = "订阅源 · ${visibleSubs.size} 个",
                 action = {
-                    AppButton(
-                        text = "添加订阅",
-                        onClick = { showAddDialog = true },
-                        variant = AppButtonVariant.Primary,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 1.5.7 订阅配置回滚：上一份存在时才出现，点开先确认再回滚。
+                        if (hasPrevSubConfig) {
+                            TextButton(onClick = { showRollbackSubConfirm = true }) { Text("恢复上一份") }
+                        }
+                        AppButton(
+                            text = "添加订阅",
+                            onClick = { showAddDialog = true },
+                            variant = AppButtonVariant.Primary,
+                        )
+                    }
                 },
             )
         }
@@ -2293,6 +2336,20 @@ fun SourcesScreen(
                     )
                 }
         }
+    }
+
+    // 1.5.7 订阅配置回滚：showRollbackSubConfirm 非空即是守卫（TechDialog 本身不带守卫）。
+    if (showRollbackSubConfirm) {
+        TechDialog(
+            onDismissRequest = { showRollbackSubConfirm = false },
+            title = "恢复上一份订阅配置？",
+            subtitle = "把订阅配置恢复到上一份保存的配置，现在的配置会被覆盖。",
+            confirmText = "恢复",
+            onConfirm = {
+                showRollbackSubConfirm = false
+                doRollbackSubConfig()
+            },
+        ) { }
     }
 
     if (showWebAddDialog) {

@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,8 +49,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.movieshell.player.HistoryEntry
 import com.movieshell.player.HistoryStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.movieshell.ui.components.TabTopBar
 import com.movieshell.ui.components.CapsuleTabBar
 import com.movieshell.ui.components.AppCard
@@ -113,6 +119,51 @@ fun HistoryScreen(
 
     LaunchedEffect(Unit) { reload() }
 
+    val scope = rememberCoroutineScope()
+    // 1.5.7 历史导出：点“导出”时先拼文本，再弹系统创建文件选择器（照抄直播管理页 M3U 导出口径）。
+    var pendingHistoryText by remember { mutableStateOf<String?>(null) }
+    val exportHistory = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val text = pendingHistoryText
+        pendingHistoryText = null
+        if (uri == null || text == null) return@rememberLauncherForActivityResult
+        val written = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use {
+                it.write(text.toByteArray(Charsets.UTF_8))
+            }
+            true
+        }.getOrDefault(false)
+        AppToast.show(context, if (written) "已导出播放历史" else "导出失败：写文件失败", long = !written)
+    }
+    val importHistory = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        it.readBytes().toString(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+            }
+            if (raw == null) {
+                AppToast.show(context, "导入失败：读文件失败", long = true)
+                return@launch
+            }
+            when (val n = HistoryStore.importJson(context, raw)) {
+                -1 -> AppToast.show(context, "导入失败：不是有效的历史记录文件", long = true)
+                -2 -> AppToast.show(context, "导入失败：本地历史已损坏，请先处理", long = true)
+                0 -> AppToast.show(context, "文件里没有可导入的记录", long = false)
+                else -> {
+                    AppToast.show(context, "已导入 $n 条播放历史", long = false)
+                    reload()
+                }
+            }
+        }
+    }
+
     // v0.86.0：先按 tab 过滤 kind，再按搜索词过滤
     val kindFiltered = remember(entries, tab) {
         when (tab) {
@@ -137,10 +188,20 @@ fun HistoryScreen(
                 title = "播放历史",
                 onBack = onBack,
                 actions = {
-                                if (kindFiltered.isNotEmpty()) {
-                                    TextButton(onClick = { showClearAll = true }) { Text("清空") }
-                                }
-            
+                    TextButton(onClick = {
+                        // fix1：本地历史已损坏时 getHistory 是空表，导出会静默产出 "[]"，
+                        // 先拦住，口径与导入 -2 一致。
+                        if (HistoryStore.isCorruptLoaded()) {
+                            AppToast.show(context, "导出失败：本地历史已损坏，请先处理", long = true)
+                            return@TextButton
+                        }
+                        pendingHistoryText = HistoryStore.exportJson(context)
+                        exportHistory.launch("movieshell-history-${dayFmt.format(Date())}.json")
+                    }) { Text("导出") }
+                    TextButton(onClick = { importHistory.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("导入") }
+                    if (kindFiltered.isNotEmpty()) {
+                        TextButton(onClick = { showClearAll = true }) { Text("清空") }
+                    }
                 },
             )
         },

@@ -1537,6 +1537,11 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
     val scope = rememberCoroutineScope()
     // v0.216.0（C15）：中断恢复快照入口——展开时查一次，恢复动作后刷新。
     var hasPreSnapshot by remember { mutableStateOf(false) }
+    // 1.5.7 分层恢复：选了备份文件后先勾段，再恢复。
+    var pendingBackupText by remember { mutableStateOf<String?>(null) }
+    var pendingBackupSections by remember { mutableStateOf<List<BackupManager.BackupSection>>(emptyList()) }
+    var selectedBackupSections by remember { mutableStateOf<Set<BackupManager.BackupSection>>(emptySet()) }
+    var isRestoringBackup by remember { mutableStateOf(false) }
     // v1.3.25 合并 8：每日自动备份恢复入口——展开时查一次。
     var hasDailyBackup by remember { mutableStateOf(false) }
     var dailyBackupTime by remember { mutableStateOf(0L) }
@@ -1582,15 +1587,52 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
                         input.readBytes().toString(Charsets.UTF_8)
                     }
                 } ?: return@launch
-                when (val r = withContext(Dispatchers.IO) { BackupManager.importJson(context, text) }) {
-                    is BackupManager.RestoreResult.Ok ->
-                        AppToast.show(context, "恢复成功", long = false)
+                // 1.5.7 分层恢复：先列出文件里有的段，让用户勾选再恢复；
+                // 不是有效备份（或版本不支持）直接报错，不弹勾选框。
+                // fix1：规则文件 base64 可能上 MB，列段解析放 IO 线程。
+                val secs = withContext(Dispatchers.IO) { BackupManager.listSections(text) }
+                if (secs.isEmpty()) {
+                    AppToast.show(context, "恢复失败：不是有效的备份文件", long = true)
+                    return@launch
+                }
+                pendingBackupText = text
+                pendingBackupSections = secs
+                selectedBackupSections = secs.toSet()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                AppToast.show(context, "恢复失败：${e.message}", long = true)
+            }
+        }
+    }
+
+    fun doRestoreBackup() {
+        val text = pendingBackupText ?: return
+        val secs = selectedBackupSections
+        if (secs.isEmpty()) {
+            AppToast.show(context, "请至少勾一项再恢复", long = false)
+            return
+        }
+        if (isRestoringBackup) return
+        isRestoringBackup = true
+        pendingBackupText = null
+        pendingBackupSections = emptyList()
+        selectedBackupSections = emptySet()
+        scope.launch {
+            try {
+                when (val r = withContext(Dispatchers.IO) { BackupManager.importJson(context, text, secs) }) {
+                    is BackupManager.RestoreResult.Ok -> {
+                        val labels = secs.sortedBy { it.ordinal }.joinToString("、") { it.label }
+                        AppToast.show(context, "已恢复：$labels", long = false)
+                        hasPreSnapshot = BackupManager.hasPreRestoreSnapshot(context)
+                    }
                     is BackupManager.RestoreResult.Failed ->
                         AppToast.show(context, "恢复失败：${r.reason}", long = true)
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 AppToast.show(context, "恢复失败：${e.message}", long = true)
+            } finally {
+                isRestoringBackup = false
             }
         }
     }
@@ -1759,6 +1801,47 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
                             }
                         },
                         divider = false,
+                    )
+                }
+            }
+        }
+    }
+    // 1.5.7 分层恢复：pendingBackupText 非空即是守卫（TechDialog 本身不带守卫）。
+    if (pendingBackupText != null) {
+        TechDialog(
+            onDismissRequest = {
+                pendingBackupText = null
+                pendingBackupSections = emptyList()
+                selectedBackupSections = emptySet()
+            },
+            title = "选择要恢复的内容",
+            subtitle = "只恢复勾中的部分，没勾的不动；勾中的段会覆盖本地同类数据。",
+            confirmText = "开始恢复",
+            confirmEnabled = selectedBackupSections.isNotEmpty(),
+            onConfirm = { doRestoreBackup() },
+        ) {
+            pendingBackupSections.forEach { sec ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            selectedBackupSections = if (sec in selectedBackupSections) {
+                                selectedBackupSections - sec
+                            } else {
+                                selectedBackupSections + sec
+                            }
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = sec in selectedBackupSections,
+                        onCheckedChange = null,
+                    )
+                    Text(
+                        text = sec.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }

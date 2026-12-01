@@ -647,6 +647,8 @@ fun PlayerScreen(
                 vodId, PlaySession.episodeIndex,
                 playSourceType, playSourceKey.orEmpty(),
             )
+            // 1.5.7 异常恢复：正常离开播放器，清掉脏标记。
+            PlaybackSessionStore.clearDirty(context)
             // v0.63.0：看完自动删——本地下载文件播到 95% 以上且开关开着，删文件+清任务
             maybeAutoDeleteWatched(context, currentPlayUrl, isLive)
             // v1.3.15：退出播放页清掉本集 libmpv 失败记录——下次再进同一集重新试，
@@ -1528,12 +1530,16 @@ fun PlayerScreen(
                 val resumeAt = (
                     HistoryStore.getProgress(context, playSourceType, playSourceKey.orEmpty(), vodId.orEmpty(), lastEpIdx)
                         .takeIf { it > 0 }
-                        ?: HistoryStore.getProgress(context, playUrl)
-                    // v1.4.33 M3：历史里没有本集进度时，用换源时记下的位置兜底
-                    // （新源/新地址查不到历史，从 0 播就不是“续播”了）；
-                    // consumePendingPos 只消费一次，对不上剧集返回 0。
+                        ?: HistoryStore.getProgress(context, playUrl).takeIf { it > 0 }
+                        // v1.4.33 M3 / fix1：换源时记下的精确位置优先于按剧名找的旧进度
+                        // （后者是心跳历史，最多落后 30 秒）；consumePendingPos 只消费
+                        // 一次，对不上剧集返回 0 且不消费；≤10 秒时让位给按剧名找的进度。
+                        ?: CrossSourceResume.consumePendingPos(resumeShowName, PlaySession.episodeIndex)
+                            .takeIf { it > RESUME_THRESHOLD_MS }
+                        // 1.5.7 换源对进度：新源/新地址查不到历史时，按干净剧名+集数
+                        // 跨源找旧进度（手动换源）。
+                        ?: HistoryStore.getProgressByTitle(context, resumeShowName, lastEpIdx)
                 ).takeIf { it > RESUME_THRESHOLD_MS }
-                    ?: CrossSourceResume.consumePendingPos(resumeShowName, PlaySession.episodeIndex)
                 if (EngineHost.isActiveFor(playUrl)) {
                     // v0.294.40：同一地址已在播（全屏跳页 / 返回小窗）：接续同一个播放器，不重新打开。
                     // 重新打开会从 0 秒起播（进度还没写进历史），迅雷本地服务也受不了旧连接未断就再连。

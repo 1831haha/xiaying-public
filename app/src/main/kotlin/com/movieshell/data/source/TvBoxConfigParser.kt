@@ -40,37 +40,69 @@ object TvBoxConfigParser {
         }.getOrDefault(false)
     }
 
-    /** 解析订阅 JSON，失败（非 JSON / 顶层无 sites）返回空配置，不抛异常。 */
-    fun parseConfig(raw: String): TvBoxConfig {
+    /**
+     * 1.5.7：一次解析同时产出配置与校验结果——validate 与 parseConfig
+     * 原来各解析一遍（unwrap + 去注释 + 建 JsonObject + 逐条 toSiteConfig），
+     * 订阅刷新每次白白解析两次。校验口径与原来一致，只有一处例外：
+     * parses/flags/rules/ads 后半段解析抛异常时，旧 validate 已返回
+     * hasSites=true，新版整体落默认（isJson=false）；两条路都会让刷新
+     * 失败，只是报错文案从“没有 sites 数组”变成“不是合法 JSON”。
+     * isJson 原文能否解析成 JSON 对象；hasSites 顶层有没有 sites 数组；
+     * siteTotal 数组条目数；siteParsed 能解析成 SiteConfig 的条目数；
+     * blankKey 能解析但 key 为空的条目数（这种连键都没有，没法展开也没法沿用）。
+     * 注意：key 有但 api 为空的条目不算 invalid——展开时会失败，沿用旧站或记 failed。
+     */
+    data class ConfigParseResult(
+        val config: TvBoxConfig,
+        val validation: ConfigValidation,
+    )
+
+    fun parseConfigAndValidate(raw: String): ConfigParseResult {
         return try {
             // v0.11.6：订阅 JSON 可能是带 // 注释 / BOM 的宽松格式，先清洗
             // 1.4.24：先解 base64 信封（wmz），再按 JSON 解析
             val clean = stripJsonComments(Base64Envelope.unwrap(raw).trim().removePrefix("\uFEFF"))
             val root = json.parseToJsonElement(clean).jsonObject
-            TvBoxConfig(
-                sites = root["sites"]?.asArray().orEmpty()
-                    .mapNotNull { runCatching { it.jsonObject.toSiteConfig() }.getOrNull() },
-                parses = root["parses"]?.asArray().orEmpty()
-                    .mapNotNull { runCatching { it.jsonObject.toParseConfig() }.getOrNull() },
-                flags = root["flags"]?.asArray().orEmpty()
-                    .mapNotNull { it.asStringOrNull() },
-                spider = root["spider"].asStringOrNull().orEmpty(),
-                rules = SniffRules.parseRules(root["rules"]),
-                ads = SniffRules.parseAds(root["ads"]),
+            val sitesArr = root["sites"]?.asArray()
+            var parsed = 0
+            var blank = 0
+            val sites = sitesArr.orEmpty().mapNotNull { el ->
+                runCatching { el.jsonObject.toSiteConfig() }.onSuccess { sc ->
+                    parsed++
+                    if (sc.key.isBlank()) blank++
+                }.getOrNull()
+            }
+            ConfigParseResult(
+                config = TvBoxConfig(
+                    sites = sites,
+                    parses = root["parses"]?.asArray().orEmpty()
+                        .mapNotNull { runCatching { it.jsonObject.toParseConfig() }.getOrNull() },
+                    flags = root["flags"]?.asArray().orEmpty()
+                        .mapNotNull { it.asStringOrNull() },
+                    spider = root["spider"].asStringOrNull().orEmpty(),
+                    rules = SniffRules.parseRules(root["rules"]),
+                    ads = SniffRules.parseAds(root["ads"]),
+                ),
+                validation = ConfigValidation(
+                    isJson = true,
+                    hasSites = sitesArr is JsonArray,
+                    siteTotal = sitesArr?.size ?: 0,
+                    siteParsed = parsed,
+                    blankKey = blank,
+                ),
             )
         } catch (_: Exception) {
-            TvBoxConfig()
+            ConfigParseResult(TvBoxConfig(), ConfigValidation())
         }
     }
+
+    /** 解析订阅 JSON，失败（非 JSON / 顶层无 sites）返回空配置，不抛异常。 */
+    fun parseConfig(raw: String): TvBoxConfig = parseConfigAndValidate(raw).config
 
     /**
      * v1.5.6：导入前校验——只读，不落盘。parseConfig 失败一律吞成空配置，
      * 调用方分不清"不是 JSON"还是"没 sites 数组"、也看不到多少条目被静默丢掉；
      * 校验先跑一遍，把这三件事定下来再决定展不展开。
-     * isJson 原文能否解析成 JSON 对象；hasSites 顶层有没有 sites 数组；
-     * siteTotal 数组条目数；siteParsed 能解析成 SiteConfig 的条目数；
-     * blankKey 能解析但 key 为空的条目数（这种连键都没有，没法展开也没法沿用）。
-     * 注意：key 有但 api 为空的条目不算 invalid——展开时会失败，沿用旧站或记 failed。
      */
     data class ConfigValidation(
         val isJson: Boolean = false,
@@ -80,29 +112,7 @@ object TvBoxConfigParser {
         val blankKey: Int = 0,
     )
 
-    fun validate(raw: String): ConfigValidation {
-        return try {
-            val clean = stripJsonComments(Base64Envelope.unwrap(raw).trim().removePrefix("\uFEFF"))
-            val root = json.parseToJsonElement(clean).jsonObject
-            val arr = root["sites"] as? JsonArray
-                ?: return ConfigValidation(isJson = true, hasSites = false)
-            var parsed = 0
-            var blank = 0
-            arr.forEach { el ->
-                val obj = el as? JsonObject ?: return@forEach
-                runCatching { obj.toSiteConfig() }.onSuccess { sc ->
-                    parsed++
-                    if (sc.key.isBlank()) blank++
-                }
-            }
-            ConfigValidation(
-                isJson = true, hasSites = true,
-                siteTotal = arr.size, siteParsed = parsed, blankKey = blank,
-            )
-        } catch (_: Exception) {
-            ConfigValidation()
-        }
-    }
+    fun validate(raw: String): ConfigValidation = parseConfigAndValidate(raw).validation
 
     /**
      * v0.43.0：多仓（子仓列表）解析。

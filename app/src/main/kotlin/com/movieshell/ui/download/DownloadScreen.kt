@@ -51,6 +51,7 @@ import com.movieshell.data.download.Notify
 import com.movieshell.core.util.StoragePaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.movieshell.data.store.DlStatus
 import com.movieshell.data.store.DownloadSettings
 import com.movieshell.data.store.DownloadStore
@@ -113,7 +114,11 @@ fun DownloadScreen(
         val gen = ++freeSpaceGen
         freeSpaceScope.launch(Dispatchers.IO) {
             val bytes = runCatching { StoragePaths.downloadDir(context).usableSpace }.getOrDefault(-1L)
-            if (gen == freeSpaceGen) freeBytes = bytes
+            // 1.5.7：状态回写放主线程——Compose 状态不在主线程写是未定义行为，
+            // 旧代码在 IO 线程直接写 freeBytes；世代号比对也放主线程，与 ++freeSpaceGen 同线程。
+            withContext(Dispatchers.Main) {
+                if (gen == freeSpaceGen) freeBytes = bytes
+            }
         }
     }
     LaunchedEffect(Unit) { reloadFreeSpace() }

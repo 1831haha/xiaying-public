@@ -391,6 +391,9 @@ internal fun savePlayerProgress(
         sourceType = sourceType,
         sourceKey = sourceKey,
     )
+    // 1.5.7 异常恢复：播着就标脏；正常离开播放器时由 PlayerScreen 的
+    // onDispose 清掉。下次冷启动标记还在，就是被杀/闪退。
+    if (!isLive) PlaybackSessionStore.markDirty(context)
 }
 
 /**

@@ -1,11 +1,15 @@
 package com.movieshell.data.store
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.movieshell.core.log.LogBus
 import com.movieshell.domain.model.PlayerEngine
 import com.movieshell.domain.model.SubtitleStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /**
  * 播放器设置持久化（v0.14.0）。
@@ -54,6 +58,10 @@ object PlayerSettings {
     private const val KEY_CROP_ALIGN = "player_crop_align"
     /** v1.5.6：按片记忆画面比例的键前缀（键 = 前缀 + "源 key 长度:源 key|vodId 长度:vodId"，按剧不按集）。 */
     private const val PREFIX_RESIZE_MODE = "resize_mode_vod_"
+    /** 1.5.7：按片比例记忆最多留 50 部，超了删最旧的（顺序索引，见下方）。 */
+    private const val MAX_RESIZE_MODE_PER_FILM = 50
+    private const val KEY_RESIZE_MODE_ORDER = "resize_mode_order_vod"
+    private val json = Json { ignoreUnknownKeys = true }
 
     /** v1.5.5：裁剪档对齐——贴底（默认，保底部字幕）/ 居中（与原来一致）。 */
     const val CROP_ALIGN_BOTTOM = 0
@@ -496,17 +504,51 @@ object PlayerSettings {
         return prefs.getInt(key, 0).coerceIn(0, 2)
     }
 
-    /** v1.5.6：记某部片的画面比例档位。 */
+    /**
+     * 1.5.7：按片比例记忆的顺序索引——SharedPreferences 本身无顺序，
+     * 只靠键的前缀扫不出"最旧的是谁"。索引是 JSON 数组（最旧在前、最新在后），
+     * 每次 set 时维护；索引丢了/坏了就从现有键重建一次（顺序任意，只保证不丢已有的）。
+     * 键名特意不以 PREFIX_RESIZE_MODE 开头，免得重建时把索引本身当成一条记忆。
+     */
+    private fun readResizeModeOrder(prefs: SharedPreferences): MutableList<String> {
+        val raw = prefs.getString(KEY_RESIZE_MODE_ORDER, null) ?: return mutableListOf()
+        return runCatching { json.decodeFromString<List<String>>(raw) }
+            .getOrDefault(emptyList()).toMutableList()
+    }
+
+    /** 纯函数：把 key 移到顺序尾、超上限去最旧的。单测见 PlayerSettingsResizeOrderTest。 */
+    internal fun trimResizeModeOrder(order: List<String>, key: String, max: Int): List<String> {
+        val out = order.filter { it != key }.toMutableList()
+        out.add(key)
+        while (out.size > max) out.removeAt(0)
+        return out
+    }
+
+    /** v1.5.6：记某部片的画面比例档位。1.5.7：顺手维护顺序索引，超 50 部删最旧的。 */
     fun setResizeModeFor(context: Context, sourceKey: String?, vodId: String, mode: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putInt(resizeModeKey(sourceKey, vodId), mode.coerceIn(0, 2)).apply()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = resizeModeKey(sourceKey, vodId)
+        val order = readResizeModeOrder(prefs)
+        if (order.isEmpty()) {
+            // 1.5.6 没建索引：从现有键重建一次（顺序任意，只保证不丢已有的）。
+            order.addAll(prefs.all.keys.filter { it.startsWith(PREFIX_RESIZE_MODE) })
+        }
+        val trimmed = trimResizeModeOrder(order, key, MAX_RESIZE_MODE_PER_FILM)
+        val edit = prefs.edit().putInt(key, mode.coerceIn(0, 2))
+            .putString(KEY_RESIZE_MODE_ORDER, json.encodeToString(trimmed))
+        // 超上限被挤掉的旧键一并删掉（trimmed 里没有的、且不是本次写的）。
+        (order - trimmed.toSet()).forEach { edit.remove(it) }
+        edit.apply()
         LogBus.i("PlayerSettings", "剧 $vodId 画面比例记为 ${mode.coerceIn(0, 2)}")
     }
 
-    /** v1.5.6：清除某部片的画面比例记忆（之后跟全局）。 */
+    /** v1.5.6：清除某部片的画面比例记忆（之后跟全局）。1.5.7：顺序索引里一并去掉。 */
     fun clearResizeModeFor(context: Context, sourceKey: String?, vodId: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().remove(resizeModeKey(sourceKey, vodId)).apply()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = resizeModeKey(sourceKey, vodId)
+        val order = readResizeModeOrder(prefs).filter { it != key }
+        prefs.edit().remove(key)
+            .putString(KEY_RESIZE_MODE_ORDER, json.encodeToString(order)).apply()
     }
 
 }

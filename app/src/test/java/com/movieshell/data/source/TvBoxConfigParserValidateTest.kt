@@ -120,4 +120,32 @@ class TvBoxConfigParserValidateTest {
         assertEquals(4, v.siteParsed)
         assertEquals(2, v.blankKey)
     }
+
+    @Test
+    fun `parseConfigAndValidate_hardcodedExpectations`() {
+        // fix1：原来“合并版 vs 两次单独调用”的写法是同义反复
+        //（validate/parseConfig 都委托同一函数，恒真）；改钉硬编码期望值，
+        // 合并实现改坏了旧口径才会红。
+        val raw = """{"sites":[{"key":"a","api":"http://x"},{"name":"NoKey","api":"http://y"},"junk",{"key":"","api":"http://z"}]}"""
+        val both = TvBoxConfigParser.parseConfigAndValidate(raw)
+        assertEquals(
+            TvBoxConfigParser.ConfigValidation(
+                isJson = true, hasSites = true, siteTotal = 4, siteParsed = 3, blankKey = 2,
+            ),
+            both.validation,
+        )
+        assertEquals(listOf("a", "", ""), both.config.sites.map { it.key })
+        assertEquals(
+            TvBoxConfigParser.ConfigValidation(),
+            TvBoxConfigParser.parseConfigAndValidate("this is not json").validation,
+        )
+        assertEquals(
+            TvBoxConfigParser.ConfigValidation(isJson = true, hasSites = false),
+            TvBoxConfigParser.parseConfigAndValidate("""{"urls":[{"name":"w","url":"http://w"}]}""").validation,
+        )
+        assertEquals(
+            TvBoxConfigParser.ConfigValidation(isJson = true, hasSites = false),
+            TvBoxConfigParser.parseConfigAndValidate("""{"sites":"not-an-array"}""").validation,
+        )
+    }
 }

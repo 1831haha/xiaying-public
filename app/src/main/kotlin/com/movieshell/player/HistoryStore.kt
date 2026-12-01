@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.Locale
 
 /** 一条播放历史记录 */
 @Serializable
@@ -236,6 +237,76 @@ object HistoryStore {
             historyIdentityKey(it.sourceType, it.sourceKey, it.vodId, it.episodeIndex, it.url, it.kind) == identity
         }?.positionMs ?: 0L
     }
+
+    /**
+     * 1.5.7 换源对进度：手动换源后按“干净剧名 + 集数”跨源查断点。
+     * 历史身份键带源，换了源就查不到旧进度；这里只认剧名（剥掉“第X集”
+     * 这类后缀、全角空格归一、不分大小写）+ 集数。电影（episodeIndex<0）
+     * 只认剧名。返回最新一条匹配记录的位置，没有返回 0。
+     * 纯查，不写盘；调用方在 PlayerScreen 的断点链里排在“按地址查”之后。
+     */
+    fun getProgressByTitle(context: Context, showName: String, episodeIndex: Int): Long {
+        val want = normalizeTitleForMatch(showName)
+        if (want.isBlank()) return 0L
+        return getHistory(context).firstOrNull { e ->
+            e.kind == "vod" && normalizeTitleForMatch(e.title) == want &&
+                (episodeIndex < 0 || e.episodeIndex == episodeIndex)
+        }?.positionMs ?: 0L
+    }
+
+    /** 剧名归一：剥集数后缀、全角空格归一半角、去首尾空白、不分大小写。 */
+    private fun normalizeTitleForMatch(raw: String): String =
+        CrossSourceResume.stripEpisodeSuffix(raw)
+            .replace("　", " ").trim().lowercase(Locale.ROOT)
+
+    private val prettyJson = Json { ignoreUnknownKeys = true; prettyPrint = true }
+
+    /** 1.5.7 历史导出：整表编成 JSON 数组串（与备份 history 段同形）。 */
+    fun exportJson(context: Context): String =
+        prettyJson.encodeToString(getHistory(context))
+
+    /**
+     * 1.5.7 历史导入：解析 JSON 数组，与现有历史合并后按时间戳倒序写回
+     * （同身份只留最新一条、最多 50 条，留的是最新的 50 条；同身份新旧
+     * 以时间戳为准，旧进度不盖新进度）。返回实际并入/更新的条数；
+     * -1 = 文件不是有效的历史记录；-2 = 本地历史已损坏，拒绝写盘
+     * （须先在历史页处理损坏数据）。
+     */
+    fun importJson(context: Context, raw: String): Int {
+        val parsed = parseHistoryJson(raw) ?: return -1
+        if (parsed.none { it.url.isNotBlank() }) return 0
+        val local = getHistory(context)
+        val mergedCount = countMergeableEntries(parsed, local)
+        // fix1：合并前按时间戳倒序——restoreAll 去重留第一条、take(50) 截尾，
+        // 不排序会让导入的旧条目顶掉本地新进度、导入 ≥50 条时本地历史被整体挤掉。
+        // fix2：空 url 条目不进合并——countMergeableEntries 本就不算它们，
+        // 不过滤的话 Toast 条数会比实际并入数少（WorkBuddy 审稿小瑕疵，实测属实）。
+        val ok = restoreAll((parsed.filter { it.url.isNotBlank() } + local).sortedByDescending { it.timestamp })
+        return if (ok) mergedCount else -2
+    }
+
+    /**
+     * 纯函数：文件里实际能并入/更新的条数——本地没有、或文件时间戳比本地
+     * 新的身份数（同身份只看文件里时间戳最新的一条；重复导入同一份文件
+     * 时返回 0，Toast 不再谎报条数）。单测见 HistoryStoreTest。
+     */
+    internal fun countMergeableEntries(fileEntries: List<HistoryEntry>, localEntries: List<HistoryEntry>): Int {
+        val keyOf: (HistoryEntry) -> String = {
+            historyIdentityKey(it.sourceType, it.sourceKey, it.vodId, it.episodeIndex, it.url, it.kind)
+        }
+        val fileNewest = fileEntries.filter { it.url.isNotBlank() }
+            .groupBy(keyOf)
+            .mapValues { (_, v) -> v.maxByOrNull { it.timestamp }!! }
+        val localByKey = localEntries.distinctBy(keyOf).associateBy(keyOf)
+        return fileNewest.count { (key, entry) ->
+            val existing = localByKey[key]
+            existing == null || entry.timestamp > existing.timestamp
+        }
+    }
+
+    /** 纯解析：JSON 数组 → 历史条目；不是合法数组返回 null。单测见 HistoryStoreTest。 */
+    fun parseHistoryJson(raw: String): List<HistoryEntry>? =
+        runCatching { json.decodeFromString<List<HistoryEntry>>(raw) }.getOrNull()
 
     /**
      * v0.217.0（F61）：删单条记录——按 URL＋时间戳定位（列表 key 本来

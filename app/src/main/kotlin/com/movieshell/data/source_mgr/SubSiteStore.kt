@@ -114,6 +114,8 @@ data class SubCurrent(val subUrl: String = "", val siteKey: String = "")
 object SubSiteStore {
     private const val TAG = "SubSiteStore"
     private const val FILE_NAME = "sub_sites.json"
+    /** 1.5.7 订阅配置回滚：上一份配置只留一份，文件名固定。 */
+    private const val PREV_FILE_NAME = "sub_sites.json.prev"
     private const val PREFS = "movieshell_sub"
     private const val KEY_CUR_URL = "current_sub_url"
     private const val KEY_CUR_KEY = "current_site_key"
@@ -251,6 +253,29 @@ object SubSiteStore {
     // ---------------- 缓存读写 ----------------
 
     fun getCached(context: Context, subUrl: String): SubCache? = loadAll(context)[subUrl]
+
+    /** 1.5.7：有没有上一份订阅配置可回滚。 */
+    fun hasPrevConfig(context: Context): Boolean =
+        File(context.filesDir, PREV_FILE_NAME).isFile
+
+    /**
+     * 1.5.7：把上一份订阅配置滚回来（.prev 覆盖当前文件）。
+     * 先校验 .prev 能解析且 caches 非空，失败返回 false、当前文件不动；
+     * 写盘走 AtomicFile 备份替换（不用 copyTo 直接覆盖，中途被杀会写半截）；
+     * 成功返回 true，调用方重读缓存刷新界面。
+     */
+    fun rollbackPrevConfig(context: Context): Boolean {
+        val prev = File(context.filesDir, PREV_FILE_NAME)
+        if (!prev.isFile) return false
+        return runCatching {
+            val text = prev.readText()
+            val decoded = json.decodeFromString(SubCacheFile.serializer(), text)
+            // fix1：语义空的 .prev（caches 为空表）能解析通过，但盖回去等于
+            // 清空当前配置——拒绝。
+            decoded.caches.isNotEmpty() &&
+                AtomicFile.writeText(File(context.filesDir, FILE_NAME), text)
+        }.onFailure { Log.w(TAG, "回滚上一份订阅配置失败", it) }.getOrDefault(false)
+    }
 
     /** v0.294.7（M1）：某订阅的顶层 flags（VIP 线路标识）。 */
     fun getFlags(context: Context, subUrl: String): List<String> =
@@ -392,6 +417,13 @@ object SubSiteStore {
                 SubCacheFile.serializer(),
                 SubCacheFile(stored),
             )
+            // 1.5.7 订阅配置回滚：写盘前先把当前文件拷一份为 .prev（只留上一份），
+            // 新配置导坏了（上游返回了有效但错误的配置）可以一键滚回去。
+            // 备份失败只记日志，不拦写盘——没 .prev 只是没法回滚，不断刷新。
+            runCatching {
+                val cur = File(context.filesDir, FILE_NAME)
+                if (cur.isFile) cur.copyTo(File(context.filesDir, PREV_FILE_NAME), overwrite = true)
+            }.onFailure { Log.w(TAG, "上一份订阅配置备份失败", it) }
             // v0.170.0：原子写盘。注意：writeText 永不抛异常，失败返回
             // false，必须原样返回它的 Boolean——第 1 轮写成“调完写 true”，
             // 写盘返回 false 时 saveAll 照样报 true，刷新失败抛不出来。
@@ -475,12 +507,14 @@ object SubSiteStore {
                     return@runCatching cache
                 }
                 // v1.5.6：先校验再展开——JSON 不合法或没有 sites 数组直接失败，旧缓存不动。
-                val validation = TvBoxConfigParser.validate(raw)
+                // 1.5.7：校验与解析一次完成（parseConfigAndValidate），不再各解析一遍。
+                val parsed = TvBoxConfigParser.parseConfigAndValidate(raw)
+                val validation = parsed.validation
                 if (!validation.isJson) throw IllegalStateException("订阅不是合法 JSON，旧站已保留")
                 if (!validation.hasSites) throw IllegalStateException("订阅里没有 sites 数组，可能不是完整 TVBox 配置")
                 reportTotal = validation.siteTotal
                 reportInvalid = (validation.siteTotal - validation.siteParsed) + validation.blankKey
-                val config = TvBoxConfigParser.parseConfig(raw)
+                val config = parsed.config
                 LogBus.i(TAG, "订阅解析：${config.sites.size} 个站，${config.parses.size} 条解析线路")
                 if (config.sites.isEmpty()) {
                     throw IllegalStateException("订阅里没有 sites 数组，可能不是完整 TVBox 配置")

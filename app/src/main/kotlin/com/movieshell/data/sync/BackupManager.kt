@@ -247,6 +247,32 @@ object BackupManager {
     }
 
     /**
+     * 1.5.7 分层恢复：备份里的段。顺序即恢复勾选界面的展示顺序，
+     * key 必须与 exportJson 写出的顶层键逐字一致。
+     */
+    enum class BackupSection(val key: String, val label: String) {
+        API_SOURCES("apiSources", "订阅配置"),
+        ACTIVE_RULES("activeRules", "当前规则"),
+        FOLLOW("follow", "追剧"),
+        BOOKSHELF("bookshelf", "书架"),
+        MUSIC("music", "音乐"),
+        LIVE("live", "直播"),
+        HISTORY("history", "播放历史"),
+        BOOK_SOURCES("bookSources", "书源"),
+        MUSIC_SOURCES("musicSources", "音乐源"),
+        RULE_FILES("ruleFiles", "规则文件"),
+    }
+
+    /** 1.5.7：列出备份文件里实际带有的段（供恢复前勾选）。文件不是有效 JSON 或版本不支持时返回空表。 */
+    fun listSections(json: String): List<BackupSection> {
+        val root = runCatching { Json.parseToJsonElement(json).jsonObject }.getOrNull()
+            ?: return emptyList()
+        val version = root["version"]?.jsonPrimitive?.intOrNull
+        if (!isSupportedBackupVersion(version)) return emptyList()
+        return BackupSection.values().filter { root.containsKey(it.key) }
+    }
+
+    /**
      * 导出当前配置为 JSON 字符串。
      * v0.170.0：本地订阅文件已损坏时拒绝导出——空表绝不允许再覆盖云端好备份。
      * v0.186.0：suspend——追剧、书架、音乐三段走各 store 的 suspend 读接口；
@@ -467,7 +493,17 @@ object BackupManager {
      * （bookSources / musicSources / ruleFiles）；新段格式不对整单拒绝，
      * 当前数据一动不动；规则文件先写盘再切 active（名字与文件同能力）。
      */
-    suspend fun importJson(context: Context, json: String, writeSnapshot: Boolean = true): RestoreResult {
+    /**
+     * 1.5.7：分层恢复——只校验、只恢复 [sections] 里勾中的段（默认全选，
+     * 与老行为一致）。没勾的段不校验（缺段不报错）、不写盘、不滚回。
+     * apiSources 只在勾中订阅配置时才是必填；其余段缺段=老备份，跳过。
+     */
+    suspend fun importJson(
+        context: Context,
+        json: String,
+        sections: Set<BackupSection> = BackupSection.values().toSet(),
+        writeSnapshot: Boolean = true,
+    ): RestoreResult {
         val root = try {
             Json.parseToJsonElement(json).jsonObject
         } catch (e: Exception) {
@@ -480,104 +516,113 @@ object BackupManager {
         }
         val isV2 = version == BACKUP_VERSION
         // ---- 1. 全部校验先行 ----
-        val apiEl = root["apiSources"]
-            ?: return RestoreResult.Failed("备份缺少 apiSources，拒绝恢复（当前数据未动）")
-        val arr = try {
-            apiEl.jsonArray
-        } catch (e: Exception) {
-            return RestoreResult.Failed("备份 apiSources 不是数组，拒绝恢复（当前数据未动）")
-        }
-        val apiSources = ArrayList<ApiSource>()
-        var dropped = 0
-        for (el in arr) {
-            val o = try {
-                el.jsonObject
+        val apiSources: List<ApiSource> = if (BackupSection.API_SOURCES in sections) {
+            val apiEl = root["apiSources"]
+                ?: return RestoreResult.Failed("备份缺少 apiSources，拒绝恢复（当前数据未动）")
+            val arr = try {
+                apiEl.jsonArray
             } catch (e: Exception) {
-                dropped++
-                continue
+                return RestoreResult.Failed("备份 apiSources 不是数组，拒绝恢复（当前数据未动）")
             }
-            val name = o["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val url = o["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            if (name == null || url == null) {
-                dropped++
-                continue
+            val parsed = ArrayList<ApiSource>()
+            var dropped = 0
+            for (el in arr) {
+                val o = try {
+                    el.jsonObject
+                } catch (e: Exception) {
+                    dropped++
+                    continue
+                }
+                val name = o["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val url = o["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (name == null || url == null) {
+                    dropped++
+                    continue
+                }
+                val enabled = o["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                val note = o["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val group = o["group"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val parentUrl = o["parentUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                parsed.add(ApiSource(name, url, enabled, note, group, parentUrl))
             }
-            val enabled = o["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
-            val note = o["note"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val group = o["group"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val parentUrl = o["parentUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            apiSources.add(ApiSource(name, url, enabled, note, group, parentUrl))
+            if (dropped > 0) {
+                return RestoreResult.Failed("备份有 $dropped 条订阅缺名称或地址，拒绝恢复（当前数据未动）")
+            }
+            parsed
+        } else {
+            emptyList()
         }
-        if (dropped > 0) {
-            return RestoreResult.Failed("备份有 $dropped 条订阅缺名称或地址，拒绝恢复（当前数据未动）")
-        }
-        val rules = try {
-            root["activeRules"]?.jsonObject
-        } catch (e: Exception) {
-            return RestoreResult.Failed("备份 activeRules 格式不对，拒绝恢复（当前数据未动）")
-        }
-        val drpyName = try {
-            rules?.strictString("drpy")
+        // 当前规则只在勾中时才解析；没勾时四个名字全是 null，写盘阶段直接跳过。
+        val rulesEl = if (BackupSection.ACTIVE_RULES in sections) {
+            try {
+                root["activeRules"]?.jsonObject
+            } catch (e: Exception) {
+                return RestoreResult.Failed("备份 activeRules 格式不对，拒绝恢复（当前数据未动）")
+            }
+        } else null
+        val drpyName = if (rulesEl == null) null else try {
+            rulesEl.strictString("drpy")
         } catch (e: Exception) {
             return RestoreResult.Failed("备份 activeRules.drpy 格式不对，拒绝恢复（当前数据未动）")
         }
-        val pyName = try {
-            rules?.strictString("py")
+        val pyName = if (rulesEl == null) null else try {
+            rulesEl.strictString("py")
         } catch (e: Exception) {
             return RestoreResult.Failed("备份 activeRules.py 格式不对，拒绝恢复（当前数据未动）")
         }
-        val phpName = try {
-            rules?.strictString("php")
+        val phpName = if (rulesEl == null) null else try {
+            rulesEl.strictString("php")
         } catch (e: Exception) {
             return RestoreResult.Failed("备份 activeRules.php 格式不对，拒绝恢复（当前数据未动）")
         }
-        val webName = try {
-            rules?.strictString("web")
+        val webName = if (rulesEl == null) null else try {
+            rulesEl.strictString("web")
         } catch (e: Exception) {
             return RestoreResult.Failed("备份 activeRules.web 格式不对，拒绝恢复（当前数据未动）")
         }
-        // ---- 1b. 新段校验先行（缺段=老备份，跳过；有段但格式/字段不对=整单拒绝） ----
+        // ---- 1b. 新段校验先行（缺段=老备份，跳过；有段但格式/字段不对=整单拒绝；
+        // 没勾中的段不校验、不恢复） ----
         // parse* 只在段存在时调用，返回 null 即格式或关键字段不对。
         val followEl = root["follow"]
-        val followItems: List<FollowItem>? = if (followEl == null) null else {
+        val followItems: List<FollowItem>? = if (BackupSection.FOLLOW !in sections || followEl == null) null else {
             parseFollowSection(followEl)
                 ?: return RestoreResult.Failed("备份追剧段格式不对，拒绝恢复（当前数据未动）")
         }
         val bookshelfEl = root["bookshelf"]
-        val bookshelf: BookshelfParsed? = if (bookshelfEl == null) null else {
+        val bookshelf: BookshelfParsed? = if (BackupSection.BOOKSHELF !in sections || bookshelfEl == null) null else {
             parseBookshelfSection(bookshelfEl)
                 ?: return RestoreResult.Failed("备份书架段格式不对，拒绝恢复（当前数据未动）")
         }
         val musicEl = root["music"]
-        val music: MusicParsed? = if (musicEl == null) null else {
+        val music: MusicParsed? = if (BackupSection.MUSIC !in sections || musicEl == null) null else {
             parseMusicSection(musicEl)
                 ?: return RestoreResult.Failed("备份音乐段格式不对，拒绝恢复（当前数据未动）")
         }
         val liveEl = root["live"]
-        val live: LiveParsed? = if (liveEl == null) null else {
+        val live: LiveParsed? = if (BackupSection.LIVE !in sections || liveEl == null) null else {
             parseLiveSection(liveEl)
                 ?: return RestoreResult.Failed("备份直播段格式不对，拒绝恢复（当前数据未动）")
         }
         val historyEl = root["history"]
-        val historyItems: List<HistoryEntry>? = if (historyEl == null) null else {
+        val historyItems: List<HistoryEntry>? = if (BackupSection.HISTORY !in sections || historyEl == null) null else {
             parseHistorySection(historyEl)
                 ?: return RestoreResult.Failed("备份播放历史段格式不对，拒绝恢复（当前数据未动）")
         }
         // ---- 1c. v2 新段校验先行（version 1 的备份无新段，直接跳过；
         // v2 有段但格式/字段不对=整单拒绝，当前数据一动不动） ----
-        val bookSources: BookSourcesParsed? = if (!isV2) null else {
+        val bookSources: BookSourcesParsed? = if (!isV2 || BackupSection.BOOK_SOURCES !in sections) null else {
             root["bookSources"]?.let { el ->
                 parseBookSourcesSection(el)
                     ?: return RestoreResult.Failed("备份书源段格式不对，拒绝恢复（当前数据未动）")
             }
         }
-        val musicSources: MusicSourcesParsed? = if (!isV2) null else {
+        val musicSources: MusicSourcesParsed? = if (!isV2 || BackupSection.MUSIC_SOURCES !in sections) null else {
             root["musicSources"]?.let { el ->
                 parseMusicSourcesSection(context.filesDir, el)
                     ?: return RestoreResult.Failed("备份音乐源段格式不对，拒绝恢复（当前数据未动）")
             }
         }
-        val ruleFiles: RuleFilesParsed? = if (!isV2) null else {
+        val ruleFiles: RuleFilesParsed? = if (!isV2 || BackupSection.RULE_FILES !in sections) null else {
             root["ruleFiles"]?.let { el ->
                 parseRuleFilesSection(el)
                     ?: return RestoreResult.Failed("备份规则文件段格式不对，拒绝恢复（当前数据未动）")
@@ -621,12 +666,18 @@ object BackupManager {
             }
         }
         // v0.271.0（T25）：回滚里的 Drpy 恢复走 suspend 版，rollback 本身改 suspend。
+        // 1.5.7：只滚回本次勾中又写过的段；没勾的段本来就没动，重写一遍是多余动作。
         suspend fun rollback(): Boolean {
-            var ok = ApiSourceStore.restoreRaw(context, prevBytes)
-            runCatching { DrpySourceManager.setActiveRuleAsync(prevDrpy) }.onFailure { ok = false }
-            runCatching { PySourceManager.setActiveRule(prevPy) }.onFailure { ok = false }
-            runCatching { PhpSourceManager.setActiveRule(prevPhp) }.onFailure { ok = false }
-            runCatching { WebSourceManager.setActiveSite(prevWeb) }.onFailure { ok = false }
+            var ok = true
+            if (BackupSection.API_SOURCES in sections) {
+                ok = ApiSourceStore.restoreRaw(context, prevBytes)
+            }
+            if (BackupSection.ACTIVE_RULES in sections) {
+                runCatching { DrpySourceManager.setActiveRuleAsync(prevDrpy) }.onFailure { ok = false }
+                runCatching { PySourceManager.setActiveRule(prevPy) }.onFailure { ok = false }
+                runCatching { PhpSourceManager.setActiveRule(prevPhp) }.onFailure { ok = false }
+                runCatching { WebSourceManager.setActiveSite(prevWeb) }.onFailure { ok = false }
+            }
             // v2：规则文件、音乐脚本与书源/音源注册表原样滚回（文件不存在过=删掉）。
             runCatching { restoreFiles(prevRuleFileBytes) }.onFailure { ok = false }
             runCatching { restoreFiles(prevScriptBytes) }.onFailure { ok = false }
@@ -647,17 +698,20 @@ object BackupManager {
         }
 
         // ---- 3. 写盘 + 回读校验 ----
-        if (!ApiSourceStore.save(context, apiSources)) {
-            return RestoreResult.Failed("写入订阅文件失败，当前数据未动")
-        }
-        val writtenOk = ApiSourceStore.readRawBytes(context)?.let { bytes ->
-            runCatching {
-                Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonArray.size == apiSources.size
-            }.getOrDefault(false)
-        } ?: false
-        if (!writtenOk) {
-            rollback()
-            return RestoreResult.Failed("写入后校验失败，已还原")
+        // 1.5.7：订阅配置没勾中时整段跳过（不写、不校验）。
+        if (BackupSection.API_SOURCES in sections) {
+            if (!ApiSourceStore.save(context, apiSources)) {
+                return RestoreResult.Failed("写入订阅文件失败，当前数据未动")
+            }
+            val writtenOk = ApiSourceStore.readRawBytes(context)?.let { bytes ->
+                runCatching {
+                    Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonArray.size == apiSources.size
+                }.getOrDefault(false)
+            } ?: false
+            if (!writtenOk) {
+                rollback()
+                return RestoreResult.Failed("写入后校验失败，已还原")
+            }
         }
         // ---- 4. 先写规则文件，再切规则（失败则连文件带规则一起还原） ----
         // v2：名字与文件是同一个备份能力——规则文件不先落盘，换机恢复时
