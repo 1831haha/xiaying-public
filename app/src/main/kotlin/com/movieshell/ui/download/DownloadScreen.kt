@@ -48,6 +48,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.movieshell.data.download.DownloadManager
 import com.movieshell.data.download.Notify
+import com.movieshell.core.util.StoragePaths
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.movieshell.data.store.DlStatus
 import com.movieshell.data.store.DownloadSettings
 import com.movieshell.data.store.DownloadStore
@@ -99,6 +102,22 @@ fun DownloadScreen(
         }
     }
 
+    // v1.5.6：剩余空间——下载目录所在分区的可用空间，进页与回到页时各读一次
+    // （下载进行中不逐帧刷新；fix1：usableSpace 是 statfs 调用，走 IO 线程，
+    // gen 拦过期回写——快速切页时旧查询结果不许覆盖新结果）。
+    // -2 读取中、-1 读取失败（fix1：失败别再显示“读取中…”）。
+    var freeBytes by remember { mutableStateOf(-2L) }
+    val freeSpaceScope = rememberCoroutineScope()
+    var freeSpaceGen by remember { mutableStateOf(0) }
+    fun reloadFreeSpace() {
+        val gen = ++freeSpaceGen
+        freeSpaceScope.launch(Dispatchers.IO) {
+            val bytes = runCatching { StoragePaths.downloadDir(context).usableSpace }.getOrDefault(-1L)
+            if (gen == freeSpaceGen) freeBytes = bytes
+        }
+    }
+    LaunchedEffect(Unit) { reloadFreeSpace() }
+
     // v0.247.0（F42）：同 F41，回到下载页时重读自动清理设置——
     // 别的入口（如备份恢复）改写后不再显示旧值。
     val dlLifecycle = LocalLifecycleOwner.current.lifecycle
@@ -108,6 +127,7 @@ fun DownloadScreen(
                 autoDeleteWatched = DownloadSettings.autoDeleteWatched(context)
                 autoClearDays = DownloadSettings.autoClearDays(context)
                 lowSpaceWarn = DownloadSettings.lowSpaceWarn(context)
+                reloadFreeSpace()
             }
         }
         dlLifecycle.addObserver(observer)
@@ -280,26 +300,60 @@ fun DownloadScreen(
             )
         },
     ) { inner ->
-        if (tasks.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(inner),
-                contentAlignment = Alignment.Center,
-            ) {
-                EmptyState(
-                    kind = EmptyKind.Empty,
-                    icon = Icons.Filled.Download,
-                    title = "暂无下载任务",
-                    hint = "在详情页选集下载",
-                )
-            }
-        } else {
-            LazyColumn(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner),
+        ) {
+            // v1.5.6：剩余空间行——下载目录所在分区的可用空间，常驻页顶；
+            // 不足 500MB 标红（与“空间不足提醒”设置同阈值）。
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(inner)
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                Text(
+                    text = "剩余空间：${when {
+                        freeBytes == -2L -> "读取中…"
+                        freeBytes < 0 -> "读取失败"
+                        else -> fmtBytes(freeBytes)
+                    }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (freeBytes in 0 until LOW_SPACE_BYTES) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (freeBytes in 0 until LOW_SPACE_BYTES) {
+                    Text(
+                        text = "空间不足",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            if (tasks.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    EmptyState(
+                        kind = EmptyKind.Empty,
+                        icon = Icons.Filled.Download,
+                        title = "暂无下载任务",
+                        hint = "在详情页选集下载",
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                 if (active.isNotEmpty()) {
                     item {
                         V5SectionTitle(title = "下载中（${active.size}）")
@@ -314,6 +368,10 @@ fun DownloadScreen(
                                     DownloadManager.resume(context, task.id)
                                     AppToast.show(context, "已加入下载队列", long = false)
                                 }
+                            },
+                            onRetry = {
+                                DownloadManager.retry(context, task.id)
+                                AppToast.show(context, "已重新排队", long = false)
                             },
                             onDelete = { confirmDelete = task },
                             onPreview = {
@@ -344,6 +402,7 @@ fun DownloadScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -366,6 +425,7 @@ private fun TaskCard(
     onDelete: () -> Unit,
     onPreview: (() -> Unit)?,
     onPlay: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     AppCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -398,7 +458,16 @@ private fun TaskCard(
                         variant = AppButtonVariant.Ghost,
                     )
                 }
-                if (onPauseResume != null) {
+                // v1.5.6：失败任务不复用暂停/继续那个播放键——单独给一个“重试”按钮，
+                // 点了保留已下进度重新排队（DownloadManager.retry）；旧文案“点右侧播放键重试”随之作废。
+                if (task.status == DlStatus.FAILED && onRetry != null) {
+                    AppButton(
+                        text = "重试",
+                        onClick = onRetry,
+                        variant = AppButtonVariant.Ghost,
+                    )
+                }
+                if (onPauseResume != null && task.status != DlStatus.FAILED) {
                     IconButton(
                         onClick = onPauseResume,
                         modifier = Modifier.size(48.dp),
@@ -406,7 +475,7 @@ private fun TaskCard(
                         Icon(
                             if (task.status == DlStatus.DOWNLOADING || task.status == DlStatus.QUEUED)
                                 Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (task.status == DlStatus.FAILED) "重试" else "暂停/继续",
+                            contentDescription = "暂停/继续",
                         )
                     }
                 }
@@ -438,20 +507,39 @@ private fun TaskCard(
 
 private fun statusText(task: DownloadTask): String = when (task.status) {
     DlStatus.DOWNLOADING -> {
-        // v0.41.0：带实时速度
+        // v0.41.0：带实时速度；v1.5.6：带已下/总量
         val speed = if (task.speedBps > 0) " · ${fmtSpeed(task.speedBps)}" else ""
+        val size = sizeText(task)
         if (task.kind == "m3u8") {
-            "下载中 ${task.doneSeg}/${task.totalSeg} 分片（${(task.progress * 100).toInt()}%）$speed"
+            "下载中 ${task.doneSeg}/${task.totalSeg} 分片（${(task.progress * 100).toInt()}%）$speed$size"
         } else {
-            "下载中 ${(task.progress * 100).toInt()}%$speed"
+            "下载中 ${(task.progress * 100).toInt()}%$speed$size"
         }
     }
-    DlStatus.QUEUED -> "排队等待"
-    DlStatus.PAUSED -> "已暂停（${(task.progress * 100).toInt()}%）"
-    DlStatus.FAILED -> "失败：${task.error.ifBlank { "未知错误" }}，点右侧播放键重试"
-    DlStatus.DONE -> "已完成"
+    DlStatus.QUEUED -> "排队等待" + sizeText(task)
+    DlStatus.PAUSED -> "已暂停（${(task.progress * 100).toInt()}%）${sizeText(task)}"
+    DlStatus.FAILED -> "失败：${task.error.ifBlank { "未知错误" }}"
+    DlStatus.DONE -> "已完成" + if (task.totalBytes > 0) " · ${fmtBytes(task.totalBytes)}" else ""
     else -> task.status
 }
+
+/** v1.5.6：已下/总量——总量未知时只给已下量，两者都没有返回空串。 */
+private fun sizeText(task: DownloadTask): String {
+    if (task.totalBytes > 0) return " · 已下 ${fmtBytes(task.doneBytes)} / ${fmtBytes(task.totalBytes)}"
+    if (task.doneBytes > 0) return " · 已下 ${fmtBytes(task.doneBytes)}"
+    return ""
+}
+
+/** v1.5.6：字节数 → 人话（与 fmtSpeed 同口径）。 */
+private fun fmtBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024f)
+    bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / 1024f / 1024f)
+    else -> "%.2f GB".format(bytes / 1024f / 1024f / 1024f)
+}
+
+/** v1.5.6：剩余空间不足阈值——与“空间不足提醒”设置文案同口径（500MB）。 */
+private const val LOW_SPACE_BYTES = 500L * 1024 * 1024
 
 /** v0.41.0：B/s → 人话。 */
 private fun fmtSpeed(bps: Long): String = when {

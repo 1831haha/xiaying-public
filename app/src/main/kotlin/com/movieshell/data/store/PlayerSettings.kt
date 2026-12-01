@@ -52,6 +52,8 @@ object PlayerSettings {
     private const val KEY_RESIZE_MODE = "player_resize_mode"
     /** v1.5.5：裁剪档对齐（0=贴底 1=居中，默认贴底） */
     private const val KEY_CROP_ALIGN = "player_crop_align"
+    /** v1.5.6：按片记忆画面比例的键前缀（键 = 前缀 + "源 key 长度:源 key|vodId 长度:vodId"，按剧不按集）。 */
+    private const val PREFIX_RESIZE_MODE = "resize_mode_vod_"
 
     /** v1.5.5：裁剪档对齐——贴底（默认，保底部字幕）/ 居中（与原来一致）。 */
     const val CROP_ALIGN_BOTTOM = 0
@@ -470,6 +472,41 @@ object PlayerSettings {
     fun setCropAlign(context: Context, mode: Int) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putInt(KEY_CROP_ALIGN, mode.coerceIn(0, 1)).apply()
+    }
+
+    /**
+     * v1.5.6 fix1：按片记忆的键——长度前缀拼，避免 sourceKey/vodId 本身含 "|" 时撞键
+     *（如 key "a|b" + vod "c" 与 key "a" + vod "b|c" 原先会拼成同一个键）。
+     * 1.5.6 未发版，无存量键要迁移。
+     */
+    private fun resizeModeKey(sourceKey: String?, vodId: String): String {
+        val sk = sourceKey.orEmpty()
+        return PREFIX_RESIZE_MODE + "${sk.length}:$sk|${vodId.length}:$vodId"
+    }
+
+    /**
+     * v1.5.6：取某部片的画面比例记忆——键 = resizeModeKey 长度前缀拼（按剧，不按集；
+     * 不走 hashCode，避开不同源同 vodId、hash 碰撞的不同剧互相覆盖）。没记过返回 null，跟全局。
+     */
+    fun getResizeModeFor(context: Context, sourceKey: String?, vodId: String?): Int? {
+        if (vodId.isNullOrBlank()) return null
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = resizeModeKey(sourceKey, vodId)
+        if (!prefs.contains(key)) return null
+        return prefs.getInt(key, 0).coerceIn(0, 2)
+    }
+
+    /** v1.5.6：记某部片的画面比例档位。 */
+    fun setResizeModeFor(context: Context, sourceKey: String?, vodId: String, mode: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(resizeModeKey(sourceKey, vodId), mode.coerceIn(0, 2)).apply()
+        LogBus.i("PlayerSettings", "剧 $vodId 画面比例记为 ${mode.coerceIn(0, 2)}")
+    }
+
+    /** v1.5.6：清除某部片的画面比例记忆（之后跟全局）。 */
+    fun clearResizeModeFor(context: Context, sourceKey: String?, vodId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(resizeModeKey(sourceKey, vodId)).apply()
     }
 
 }

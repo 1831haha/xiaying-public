@@ -179,51 +179,10 @@ fun NavGraphBuilder.appDestinations(
                                 // 否则详情按换源后的当前源拉，旧源的 vodId 和集数对不上。
                                 // 旧历史无源、订阅站查不到时保持当前源，不弹错、不清现有源。
                                 onContinueWatch = { vodId, title, episode, sourceType, sourceKey ->
-                                    // v0.271.0（T25）：Drpy 切源走 suspend 版，放 scope 里
-                                    // 等切完再进详情，否则详情按旧源拉；其余分支仍同步（只验文件/查缓存）。
-                                    scope.launch {
-                                    // v0.215.0：失效源不毁当前激活态——setActiveRule 先验文件，
-                                    // 切源失败（源已删）时不进详情页、不动当前源，只提示。
-                                    val sourceOk = when (sourceType) {
-                                        "drpy" -> if (sourceKey.isNotBlank()) {
-                                            DrpySourceManager.setActiveRuleAsync(sourceKey)
-                                        } else true
-                                        "py" -> if (sourceKey.isNotBlank()) {
-                                            PySourceManager.setActiveRule(sourceKey)
-                                        } else true
-                                        "php" -> if (sourceKey.isNotBlank()) {
-                                            PhpSourceManager.setActiveRule(sourceKey)
-                                        } else true
-                                        "webparse" -> if (sourceKey.isNotBlank()) {
-                                            SubSiteStore.clearCurrent(context)
-                                            DrpySourceManager.setActiveRule(null)
-                                            PySourceManager.setActiveRule(null)
-                                            PhpSourceManager.setActiveRule(null)
-                                            WebParseSourceManager.setActiveByFileName(sourceKey)
-                                        } else true
-                                        "sub" -> if (sourceKey.isNotBlank()) {
-                                            SubSiteStore.findSite(
-                                                context,
-                                                sourceKey,
-                                            ) != null
-                                        } else true
-                                        else -> true
-                                    }
-                                    if (sourceOk) {
-                                        // B1：订阅站带 sourceKey 作 siteKey，本地规则站带空串，
-                                        // 详情页按参数解析，不再读 holder。
-                                        val siteParam = if (sourceType == "sub" && sourceKey.isNotBlank()) {
-                                            "&siteKey=${Uri.encode(sourceKey)}"
-                                        } else {
-                                            "&siteKey="
-                                        }
-                                        navController.navigate(
-                                            "detail/${Uri.encode(vodId)}?title=${Uri.encode(title)}&episode=$episode$siteParam",
-                                        )
-                                    } else {
-                                        AppToast.show(context, "该记录的源已删除或不可用，当前源未变")
-                                    }
-                                    }
+                                    scope.navigateToContinueWatch(
+                                        context, navController,
+                                        vodId, title, episode, sourceType, sourceKey,
+                                    )
                                 },
                             )
                         }
@@ -341,6 +300,15 @@ fun NavGraphBuilder.appDestinations(
                         composable("follow") {
                             FollowScreen(
                                 onBack = { navController.popBackStack() },
+                                onHistoryClick = { navController.navigate("history") },
+                                onContinueWatch = { entry ->
+                                    scope.navigateToContinueWatch(
+                                        context, navController,
+                                        entry.vodId, entry.title,
+                                        entry.episodeIndex.coerceAtLeast(0),
+                                        entry.sourceType, entry.sourceKey,
+                                    )
+                                },
                                 onVodClick = { item ->
                                     // v0.271.0（T25）：Drpy 切源走 suspend 版，放 scope 里等切完。
                                     scope.launch {
@@ -886,4 +854,64 @@ fun NavGraphBuilder.appDestinations(
                                 },
                             )
                         }
+}
+
+/**
+ * v1.5.6：继续观看进详情的共用入口——先按记录的源恢复激活态（源已删则不进详情、
+ * 不动当前源），再带集数进详情页。首页继续观看与追更中心共用，不许各写一份。
+ * （原首页 onContinueWatch 内联 lambda 原样抽出，行为不变；Drpy 切源仍走 suspend
+ * 版，等切完再进详情，否则详情按旧源拉。）
+ */
+private fun CoroutineScope.navigateToContinueWatch(
+    context: Context,
+    navController: NavHostController,
+    vodId: String,
+    title: String,
+    episode: Int,
+    sourceType: String,
+    sourceKey: String,
+) {
+    launch {
+        // v0.215.0：失效源不毁当前激活态——setActiveRule 先验文件，
+        // 切源失败（源已删）时不进详情页、不动当前源，只提示。
+        val sourceOk = when (sourceType) {
+            "drpy" -> if (sourceKey.isNotBlank()) {
+                DrpySourceManager.setActiveRuleAsync(sourceKey)
+            } else true
+            "py" -> if (sourceKey.isNotBlank()) {
+                PySourceManager.setActiveRule(sourceKey)
+            } else true
+            "php" -> if (sourceKey.isNotBlank()) {
+                PhpSourceManager.setActiveRule(sourceKey)
+            } else true
+            "webparse" -> if (sourceKey.isNotBlank()) {
+                SubSiteStore.clearCurrent(context)
+                DrpySourceManager.setActiveRule(null)
+                PySourceManager.setActiveRule(null)
+                PhpSourceManager.setActiveRule(null)
+                WebParseSourceManager.setActiveByFileName(sourceKey)
+            } else true
+            "sub" -> if (sourceKey.isNotBlank()) {
+                SubSiteStore.findSite(
+                    context,
+                    sourceKey,
+                ) != null
+            } else true
+            else -> true
+        }
+        if (sourceOk) {
+            // B1：订阅站带 sourceKey 作 siteKey，本地规则站带空串，
+            // 详情页按参数解析，不再读 holder。
+            val siteParam = if (sourceType == "sub" && sourceKey.isNotBlank()) {
+                "&siteKey=${Uri.encode(sourceKey)}"
+            } else {
+                "&siteKey="
+            }
+            navController.navigate(
+                "detail/${Uri.encode(vodId)}?title=${Uri.encode(title)}&episode=$episode$siteParam",
+            )
+        } else {
+            AppToast.show(context, "该记录的源已删除或不可用，当前源未变")
+        }
+    }
 }

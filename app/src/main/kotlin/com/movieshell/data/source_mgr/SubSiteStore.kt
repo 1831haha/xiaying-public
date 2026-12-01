@@ -7,6 +7,7 @@ import com.movieshell.core.util.AtomicFile
 import com.movieshell.data.store.JarSpiderStore
 import com.movieshell.core.util.SafeFileName
 import com.movieshell.data.store.SourceProbeStore
+import com.movieshell.data.store.SubRefreshStore
 import com.movieshell.core.util.StoragePaths
 import com.movieshell.domain.model.ParseConfig
 import com.movieshell.domain.model.Site
@@ -15,6 +16,7 @@ import com.movieshell.domain.model.WarehouseEntry
 import com.movieshell.data.source.CmsApi
 import com.movieshell.core.net.DEFAULT_UA
 import com.movieshell.data.source.TvBoxConfigParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -433,16 +435,34 @@ object SubSiteStore {
         return deferred.await()
     }
 
-    /** 下载订阅 JSON 并展开全部站点，落盘；sites 为空视为失败。 */
+    /**
+     * 下载订阅 JSON 并展开全部站点，落盘；sites 为空视为失败。
+     * v1.5.6 事务化：①导入前先校验（JSON / sites 数组 / 条目缺 key 数），
+     * 不合格直接失败、旧缓存不动；②展开失败的站沿用旧缓存里的同 key 记录
+     * （规则文件还在盘上），上游删掉的站不参与沿用，全新站无旧记录才记失败；
+     * ③成功/部分/失败都写导入记录（SubRefreshStore），失败时旧缓存原样保留。
+     * 落盘本身早已是 AtomicFile 备份替换，写盘失败旧文件不动。
+     */
     private suspend fun refreshInternal(context: Context, subUrl: String): Result<SubCache> {
         LogBus.i(TAG, "刷新订阅：$subUrl")
+        // v1.5.6：导入报告统计——runCatching 内填，onSuccess/onFailure 里写记录。
+        var reportTotal = 0
+        var reportExpanded = 0
+        var reportCarriedOver = 0
+        var reportFailed = 0
+        var reportFailedKeys = emptyList<String>()
+        var reportInvalid = 0
+        var reportWarehouses = 0
         return withContext(Dispatchers.IO) {
             runCatching {
                 val raw = downloadText(subUrl.trim())
                 LogBus.i(TAG, "订阅下载成功 ${raw.length} 字符：$subUrl")
                 // v0.43.0：多仓优先识别——命中则存子仓列表直接返回，不走站点展开
+                // （fix1：校验必须放多仓识别之后——多仓 JSON 没有 sites 数组、TXT 多仓
+                // 根本不是 JSON，先校验会把两路多仓都当成坏配置拦掉，回归。）
                 TvBoxConfigParser.parseWarehouse(raw)?.let { wh ->
                     LogBus.i(TAG, "多仓解析：${wh.size} 个子仓：$subUrl")
+                    reportWarehouses = wh.size
                     val cache = SubCache(
                         subUrl = subUrl.trim(),
                         baseUrl = baseOf(URI(subUrl.trim())),
@@ -454,14 +474,22 @@ object SubSiteStore {
                     if (!saveAll(context, all)) throw IllegalStateException("订阅缓存写盘失败，刷新结果未落盘")
                     return@runCatching cache
                 }
+                // v1.5.6：先校验再展开——JSON 不合法或没有 sites 数组直接失败，旧缓存不动。
+                val validation = TvBoxConfigParser.validate(raw)
+                if (!validation.isJson) throw IllegalStateException("订阅不是合法 JSON，旧站已保留")
+                if (!validation.hasSites) throw IllegalStateException("订阅里没有 sites 数组，可能不是完整 TVBox 配置")
+                reportTotal = validation.siteTotal
+                reportInvalid = (validation.siteTotal - validation.siteParsed) + validation.blankKey
                 val config = TvBoxConfigParser.parseConfig(raw)
                 LogBus.i(TAG, "订阅解析：${config.sites.size} 个站，${config.parses.size} 条解析线路")
                 if (config.sites.isEmpty()) {
                     throw IllegalStateException("订阅里没有 sites 数组，可能不是完整 TVBox 配置")
                 }
                 val baseUri = URI(subUrl.trim())
+                val oldByKey = getCached(context, subUrl.trim())?.sites
+                    ?.associateBy { it.key.trim() }.orEmpty()
                 // 站点展开（含规则文件下载）并行做：大包几十个站时串行太慢
-                val sites: List<SubSiteRecord> = coroutineScope {
+                val expandedByKey: Map<String, SubSiteRecord> = coroutineScope {
                     config.sites.map { sc ->
                         async {
                             runCatching { expandSite(context, subUrl.trim(), baseUri, sc) }
@@ -474,7 +502,32 @@ object SubSiteStore {
                         // v0.171.0：同一订阅内同 key 站源只留首条，否则两条记录
                         // 共用 fileNameFor 文件名互相覆盖、getCurrent 恒取第一条
                         .distinctBy { it.key.trim() }
+                        .associateBy { it.key.trim() }
                 }
+                // v1.5.6：展开失败的站沿用旧缓存里的同 key 记录（规则文件还在盘上）；
+                // 上游已删的站不在新配置里，不参与沿用；全新站无旧记录才记失败。
+                val sites = mutableListOf<SubSiteRecord>()
+                val failedKeys = mutableListOf<String>()
+                val seenKeys = mutableSetOf<String>()
+                for (sc in config.sites) {
+                    val k = sc.key.trim()
+                    if (k.isBlank() || !seenKeys.add(k)) continue
+                    val fresh = expandedByKey[k]
+                    if (fresh != null) {
+                        sites += fresh
+                        reportExpanded++
+                        continue
+                    }
+                    val old = oldByKey[k]
+                    if (old != null) {
+                        sites += old
+                        reportCarriedOver++
+                        continue
+                    }
+                    failedKeys.add(sc.name.trim().ifBlank { k })
+                }
+                reportFailed = failedKeys.size
+                reportFailedKeys = failedKeys.distinct().take(10)
                 if (sites.isEmpty()) throw IllegalStateException("订阅站点全部展开失败")
                 val cache = SubCache(
                     subUrl = subUrl.trim(),
@@ -495,13 +548,53 @@ object SubSiteStore {
                 SpiderEngine.evict(context, cache.subUrl)
                 com.movieshell.data.source.SniffRules.invalidate()
                 cache
-            }.onFailure { LogBus.e(TAG, "订阅刷新失败 $subUrl：${it.message}") }
+            }.onFailure {
+                // v1.5.6：整单失败也写记录（原因截断 120 字），旧缓存原样保留；取消不记。
+                if (it !is CancellationException) {
+                    SubRefreshStore.recordImport(
+                        context, subUrl.trim(),
+                        SubRefreshStore.SubStatus(
+                            checkedAt = System.currentTimeMillis(),
+                            ok = false,
+                            status = SubRefreshStore.STATUS_FAILED,
+                            total = reportTotal,
+                            expanded = reportExpanded,
+                            carriedOver = reportCarriedOver,
+                            failed = reportFailed,
+                            failedKeys = reportFailedKeys,
+                            invalidEntries = reportInvalid,
+                            warehouses = reportWarehouses,
+                            error = (it.message ?: "刷新失败").take(120),
+                        ),
+                    )
+                    // fix1：取消时连错误日志也跳过——用户主动取消刷新不是失败。
+                    LogBus.e(TAG, "订阅刷新失败 $subUrl：${it.message}")
+                }
+            }
                 .onSuccess {
                     if (it.warehouses.isNotEmpty()) {
                         LogBus.i(TAG, "多仓刷新成功：${it.warehouses.size} 个子仓")
                     } else {
                         LogBus.i(TAG, "订阅刷新成功：${it.sites.size} 个站已展开")
                     }
+                    // v1.5.6：成功/部分成功写记录——沿用或失败任一非零即 partial。
+                    val status = if (reportCarriedOver > 0 || reportFailed > 0 || reportInvalid > 0)
+                        SubRefreshStore.STATUS_PARTIAL else SubRefreshStore.STATUS_SUCCESS
+                    SubRefreshStore.recordImport(
+                        context, subUrl.trim(),
+                        SubRefreshStore.SubStatus(
+                            checkedAt = System.currentTimeMillis(),
+                            ok = true,
+                            status = status,
+                            total = reportTotal,
+                            expanded = reportExpanded,
+                            carriedOver = reportCarriedOver,
+                            failed = reportFailed,
+                            failedKeys = reportFailedKeys,
+                            invalidEntries = reportInvalid,
+                            warehouses = reportWarehouses,
+                        ),
+                    )
                 }
         }
     }

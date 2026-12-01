@@ -347,7 +347,17 @@ fun PlayerScreen(
     }
     var playModeIndex by remember { mutableIntStateOf(0) } // v0.65：循环模式，默认顺序播放
     // v0.125.0：全屏画面比例偏好（持久化恢复；v0.255.0 起默认适应，见 PlayerSettings）
-    var resizeIndex by remember { mutableIntStateOf(PlayerSettings.getResizeMode(context)) }
+    // v1.5.6：有本片记忆先用它，没有跟全局（直播走本台偏好，LaunchedEffect(channelId) 里覆盖）。
+    var resizeIndex by remember {
+        mutableIntStateOf(
+            PlayerSettings.getResizeModeFor(context, playSourceKey, vodId)
+                ?: PlayerSettings.getResizeMode(context)
+        )
+    }
+    // v1.5.6：本片比例记忆（null = 没记，跟全局；仅点播有意义）。齿轮页“本片”行与恢复按钮读它。
+    var videoResizeMode by remember {
+        mutableStateOf(PlayerSettings.getResizeModeFor(context, playSourceKey, vodId))
+    }
     // v1.5.5：裁剪档对齐偏好（0=贴底 默认 / 1=居中，持久化恢复；见 PlayerSettings）
     var cropAlignIndex by remember { mutableIntStateOf(PlayerSettings.getCropAlign(context)) }
     // v1.5.5：全屏容器尺寸（贴底裁剪算容器比例用；外层 Box 的 onSizeChanged 推进）。
@@ -369,13 +379,27 @@ fun PlayerScreen(
         resizeIndex = channelPref?.scale ?: PlayerSettings.getResizeMode(context)
     }
 
-    /** v1.4.8 A2：改画面比例唯一入口——直播且有 channelId 时写本台偏好，否则写全局；写哪都 Toast 说清，不许静默改全局。 */
+    /** v1.4.8 A2：改画面比例唯一入口——直播且有 channelId 时写本台偏好，否则写全局；写哪都 Toast 说清，不许静默改全局。
+     * v1.5.6：点播按片记——选得跟全局一样时清掉本片记忆（以后跟全局走），否则记本片；
+     * 全局仍跟随本次选择（旧行为：新片没记忆时跟全局），不冻结默认档。 */
     fun applyResizeMode(i: Int) {
         resizeIndex = i
         if (isLive && channelId != null) {
             LiveStore.setChannelPref(context, channelId, engine = null, scale = i)
             channelPref = LiveStore.getChannelPref(context, channelId)
             AppToast.show(context, "画面比例已记为本台：${RESIZE_MODES[i].second}", long = false)
+        } else if (!isLive && vodId != null) {
+            val global = PlayerSettings.getResizeMode(context)
+            PlayerSettings.setResizeMode(context, i)
+            if (i == global) {
+                PlayerSettings.clearResizeModeFor(context, playSourceKey, vodId)
+                videoResizeMode = null
+                AppToast.show(context, "画面比例已恢复全局：${RESIZE_MODES[i].second}", long = false)
+            } else {
+                PlayerSettings.setResizeModeFor(context, playSourceKey, vodId, i)
+                videoResizeMode = i
+                AppToast.show(context, "画面比例已记为本片：${RESIZE_MODES[i].second}", long = false)
+            }
         } else {
             PlayerSettings.setResizeMode(context, i)
             AppToast.show(context, "画面比例已记为全局：${RESIZE_MODES[i].second}", long = false)
@@ -1428,6 +1452,13 @@ fun PlayerScreen(
         // 的进度记到新集名下；finally 里用入口快照落账，取消也保存。
         val urlAtEntry = playUrl
         val epAtEntry = PlaySession.episodeIndex
+        // v1.5.6：换地址（切集/换剧）时按新剧重读比例记忆——同剧读回同一值；换剧读到新剧的记忆或全局。
+        // applyResizeMode 不改 playUrl，不会把刚记的本片记忆冲掉。
+        if (!isLive) {
+            val remembered = PlayerSettings.getResizeModeFor(context, playSourceKey, vodId)
+            videoResizeMode = remembered
+            resizeIndex = remembered ?: PlayerSettings.getResizeMode(context)
+        }
         // v1.4.6 A1.1：新会话（每次播放/重播/切集一次）；解析耗时由切集处的
         // 待记值带入，用完即清。
         // v1.4.7：把地址带给 beginSession——同一地址的 effect 重入（全屏跳页/
@@ -3502,6 +3533,29 @@ fun PlayerScreen(
                                     text = "居中",
                                     selected = cropAlignIndex == PlayerSettings.CROP_ALIGN_CENTER,
                                     onClick = { applyCropAlign(PlayerSettings.CROP_ALIGN_CENTER) },
+                                )
+                            }
+                        }
+                        // v1.5.6：“本片”行——仅点播、且本片记了比例时显示；点恢复只删本片记忆，不动全局；resizeIndex 回到全局值。
+                        val rememberedMode = videoResizeMode
+                        if (!isLive && vodId != null && rememberedMode != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "本片：${RESIZE_MODES[rememberedMode].second}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                AppButton(
+                                    text = "恢复跟随全局",
+                                    onClick = {
+                                        PlayerSettings.clearResizeModeFor(context, playSourceKey, vodId)
+                                        videoResizeMode = null
+                                        resizeIndex = PlayerSettings.getResizeMode(context)
+                                        AppToast.show(context, "已恢复跟随全局", long = false)
+                                    },
+                                    variant = AppButtonVariant.Ghost,
                                 )
                             }
                         }

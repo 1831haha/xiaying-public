@@ -2740,13 +2740,32 @@ private fun SubscriptionInfoLines(
     }
     if (refreshStatus != null) {
         Spacer(Modifier.height(4.dp))
+        // v1.5.6：导入明细行——失败给原因 + 旧站已保留；部分成功给失败站数（沿用旧站的数也写清）。
+        val importLine = when {
+            !refreshStatus.ok -> "本次刷新失败" +
+                refreshStatus.error.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty() +
+                // fix1：错误文案本身已带“旧站已保留”时不再重复拼一次（按结尾判，
+                // 文案中间偶然出现同词不算）。
+                (if (refreshStatus.error.endsWith("旧站已保留")) "" else " · 旧站已保留")
+            refreshStatus.status == SubRefreshStore.STATUS_PARTIAL -> buildString {
+                append("上次导入：${timeAgo(refreshStatus.checkedAt)}")
+                if (refreshStatus.total > 0) append(" · ${refreshStatus.total} 站")
+                val failedTotal = refreshStatus.carriedOver + refreshStatus.failed
+                if (failedTotal > 0) {
+                    append(" · $failedTotal 站展开失败")
+                    if (refreshStatus.carriedOver > 0) append("，已沿用旧站")
+                    if (refreshStatus.failed > 0) append("（${refreshStatus.failed} 站无旧站）")
+                }
+                if (refreshStatus.invalidEntries > 0) append(" · ${refreshStatus.invalidEntries} 条目无效已跳过")
+            }
+            else -> "上次刷新：${timeAgo(refreshStatus.checkedAt)}"
+        }
         Text(
-            text = if (!refreshStatus.ok) "已失效（刷新失败）"
-            else "上次刷新：${timeAgo(refreshStatus.checkedAt)}",
+            text = importLine,
             style = MaterialTheme.typography.bodySmall,
             color = if (!refreshStatus.ok) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

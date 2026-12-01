@@ -64,6 +64,47 @@ object TvBoxConfigParser {
     }
 
     /**
+     * v1.5.6：导入前校验——只读，不落盘。parseConfig 失败一律吞成空配置，
+     * 调用方分不清"不是 JSON"还是"没 sites 数组"、也看不到多少条目被静默丢掉；
+     * 校验先跑一遍，把这三件事定下来再决定展不展开。
+     * isJson 原文能否解析成 JSON 对象；hasSites 顶层有没有 sites 数组；
+     * siteTotal 数组条目数；siteParsed 能解析成 SiteConfig 的条目数；
+     * blankKey 能解析但 key 为空的条目数（这种连键都没有，没法展开也没法沿用）。
+     * 注意：key 有但 api 为空的条目不算 invalid——展开时会失败，沿用旧站或记 failed。
+     */
+    data class ConfigValidation(
+        val isJson: Boolean = false,
+        val hasSites: Boolean = false,
+        val siteTotal: Int = 0,
+        val siteParsed: Int = 0,
+        val blankKey: Int = 0,
+    )
+
+    fun validate(raw: String): ConfigValidation {
+        return try {
+            val clean = stripJsonComments(Base64Envelope.unwrap(raw).trim().removePrefix("\uFEFF"))
+            val root = json.parseToJsonElement(clean).jsonObject
+            val arr = root["sites"] as? JsonArray
+                ?: return ConfigValidation(isJson = true, hasSites = false)
+            var parsed = 0
+            var blank = 0
+            arr.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                runCatching { obj.toSiteConfig() }.onSuccess { sc ->
+                    parsed++
+                    if (sc.key.isBlank()) blank++
+                }
+            }
+            ConfigValidation(
+                isJson = true, hasSites = true,
+                siteTotal = arr.size, siteParsed = parsed, blankKey = blank,
+            )
+        } catch (_: Exception) {
+            ConfigValidation()
+        }
+    }
+
+    /**
      * v0.43.0：多仓（子仓列表）解析。
      * 两种形态：
      * 1. JSON：{"urls":[{"name":"...","url":"..."}]}（小盒子系多仓；BOM 与行注释已清洗）。

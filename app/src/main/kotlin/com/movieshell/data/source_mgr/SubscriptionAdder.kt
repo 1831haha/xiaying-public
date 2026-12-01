@@ -98,10 +98,15 @@ object SubscriptionAdder {
                         if (!quiet) {
                             val ok = cache.sites.count { it.kind != SubSiteStore.KIND_UNSUPPORTED }
                             val bad = cache.sites.size - ok
+                            // v1.5.6：沿用旧站的数写进 Toast——用户一眼看到这轮有几站没新展开但保住了。
+                            val carried = SubRefreshStore.statusOf(context, subUrl)?.carriedOver ?: 0
                             AppToast.show(
                                 context,
                                 "解析完成：${cache.sites.size} 个站点，$ok 个可用" +
-                                    if (bad > 0) "，$bad 个不支持" else "",
+                                    // fix1：两个 if 各加括号——不加括号时第二个 if 落在第一个 if 的
+                                    // else 分支里，bad>0 且 carried>0 时“沿用旧站”一段直接丢了。
+                                    (if (bad > 0) "，$bad 个不支持" else "") +
+                                    (if (carried > 0) "，$carried 站沿用旧站" else ""),
                                 long = true,
                             )
                         }
