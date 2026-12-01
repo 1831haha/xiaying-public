@@ -1539,7 +1539,7 @@ fun PlayerScreen(
                         // 1.5.7 换源对进度：新源/新地址查不到历史时，按干净剧名+集数
                         // 跨源找旧进度（手动换源）。
                         ?: HistoryStore.getProgressByTitle(context, resumeShowName, lastEpIdx)
-                ).takeIf { it > RESUME_THRESHOLD_MS }
+                ).takeIf { it > RESUME_THRESHOLD_MS } ?: 0L
                 if (EngineHost.isActiveFor(playUrl)) {
                     // v0.294.40：同一地址已在播（全屏跳页 / 返回小窗）：接续同一个播放器，不重新打开。
                     // 重新打开会从 0 秒起播（进度还没写进历史），迅雷本地服务也受不了旧连接未断就再连。

@@ -281,7 +281,7 @@ object HistoryStore {
         // 不排序会让导入的旧条目顶掉本地新进度、导入 ≥50 条时本地历史被整体挤掉。
         // fix2：空 url 条目不进合并——countMergeableEntries 本就不算它们，
         // 不过滤的话 Toast 条数会比实际并入数少（WorkBuddy 审稿小瑕疵，实测属实）。
-        val ok = restoreAll((parsed.filter { it.url.isNotBlank() } + local).sortedByDescending { it.timestamp })
+        val ok = restoreAll(context, (parsed.filter { it.url.isNotBlank() } + local).sortedByDescending { it.timestamp })
         return if (ok) mergedCount else -2
     }
 
