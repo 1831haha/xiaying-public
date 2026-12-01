@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,15 +109,22 @@ fun rememberReducedMotion(): Boolean {
 /**
  * 流动光点相位：0→1 循环 2.8 秒（设计稿 2.4–3.2 秒区间）；减动效开时恒为 0（静态）。
  * 供进度条流动亮点用，调用方按相位把亮点画在已播区间内。
+ *
+ * v1.5.5（TA 非阻塞备忘）：返回 State<Float> 而不是 Float——相位每帧都变，
+ * 在 composition 里读 phase.value 会让调用方每帧重组；State 交给调用方，
+ * 只在 draw 作用域（Canvas onDraw）里读 .value，状态变化只触发重绘、不重组。
  */
 @Composable
-fun rememberNeonFlowFraction(reducedMotion: Boolean): Float {
+fun rememberNeonFlowFraction(reducedMotion: Boolean): State<Float> {
     // v1.5.4 fix（GPT/TA P0）：snap() 是有限规格，塞不进 InfiniteTransition.animateFloat
     //（形参要求 InfiniteRepeatableSpec<Float>），改走 Animatable + LaunchedEffect(reducedMotion)，
     // 两者都无条件声明；减动效时 snapTo(0f) 停住、正常时 2800ms 无限循环，开关翻转时
     // effect 重启、旧循环被取消。if 分支条件组合是合法语义（编译器自动插 composition
     // group），真正危险的是无组边界的非对称 remember 序列。
     val phase = remember { Animatable(0f) }
+    // v1.5.5：减动效的零值 State 也无条件声明——不放在 if 分支里（见上条），
+    // 返回时按 reducedMotion 二选一，语义与原来 `if (reducedMotion) 0f else phase.value` 一致。
+    val zero = remember { mutableStateOf(0f) }
     LaunchedEffect(reducedMotion) {
         if (reducedMotion) {
             phase.snapTo(0f)
@@ -130,5 +138,10 @@ fun rememberNeonFlowFraction(reducedMotion: Boolean): Float {
             )
         }
     }
-    return if (reducedMotion) 0f else phase.value
+    // v1.5.5：Animatable 本身不是 State（只有 asState() 返回 State<Float>），
+    // 这里返回 asState()——读 .value 与直接读 phase.value 同源（内部快照态），
+    // 在 draw 里读只触发重绘。asState() 每次调用都新建包装对象，用 remember
+    // 固定成同一个（phase 本身是 remember 出来的稳定实例）。
+    val phaseState = remember(phase) { phase.asState() }
+    return if (reducedMotion) zero else phaseState
 }

@@ -738,7 +738,9 @@ object LiveStore {
                         LiveChannel(
                             id = id, name = name, url = url,
                             logo = attrs["tvg-logo"].orEmpty(),
-                            group = attrs["group-title"].orEmpty().ifBlank { "未分组" },
+                            // v1.5.5：group-title 前后空白 trim——订阅里常带空格，
+                            // 不 trim 会拼出“央视 ”与“央视”两个重复分组。
+                            group = attrs["group-title"].orEmpty().trim().ifBlank { "未分组" },
                             ua = attrs["ua"].orEmpty(),
                             // v1.4.12 第 2 步：频道属性与列表地址分开存，
                             // 订阅级 EPG 插在两者之间（见 resolveSourceEpgUrl）。

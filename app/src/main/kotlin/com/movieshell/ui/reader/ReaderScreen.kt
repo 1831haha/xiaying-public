@@ -677,7 +677,9 @@ fun ReaderScreen(
     val textMeasurer = rememberTextMeasurer()
     // v1.4.34 B-P1-3：分页前沿章停滞计数（remember 存活，effect 重启不丢；
     // 非 State，不触发重组）。前沿章一有正文进展即清零（见循环内复位）。
-    val paginationStall = remember { PaginationStallTracker() }
+    // v1.5.5（TA S2）：键上 novelId——切书后旧书的停滞章/计数不能串到新书
+    //（同章序号会直接命中“已停滞 3 次”提前收手）。
+    val paginationStall = remember(novelId) { PaginationStallTracker() }
     // v0.244.0：全局分页增量构建（只翻页模式跑）：从 frontier 起每帧排 5 章，
     // 遇到未到正文的章先静默拉取、等正文到了再续；样式/尺寸/布局版本一变
     // 就整体重建（key 对不上时先清零再排，不把新旧样式的页混在一起）。

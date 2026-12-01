@@ -126,6 +126,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -133,6 +134,7 @@ import java.util.Locale
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -149,6 +151,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.collect
@@ -156,8 +159,10 @@ import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -343,6 +348,10 @@ fun PlayerScreen(
     var playModeIndex by remember { mutableIntStateOf(0) } // v0.65：循环模式，默认顺序播放
     // v0.125.0：全屏画面比例偏好（持久化恢复；v0.255.0 起默认适应，见 PlayerSettings）
     var resizeIndex by remember { mutableIntStateOf(PlayerSettings.getResizeMode(context)) }
+    // v1.5.5：裁剪档对齐偏好（0=贴底 默认 / 1=居中，持久化恢复；见 PlayerSettings）
+    var cropAlignIndex by remember { mutableIntStateOf(PlayerSettings.getCropAlign(context)) }
+    // v1.5.5：全屏容器尺寸（贴底裁剪算容器比例用；外层 Box 的 onSizeChanged 推进）。
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
     // v1.4.8 A2：本台偏好（直播且有 channelId 时才有；null = 无偏好，跟随全局）。
     // 进页/切台时从 LiveStore 读一次；播放器内改写后这里同步更新，齿轮页
     // “本台偏好”行与内核 chips 的选中态都读它，不直接读盘。
@@ -371,6 +380,12 @@ fun PlayerScreen(
             PlayerSettings.setResizeMode(context, i)
             AppToast.show(context, "画面比例已记为全局：${RESIZE_MODES[i].second}", long = false)
         }
+    }
+
+    /** v1.5.5：改裁剪对齐唯一入口——只写全局偏好（不对齐做本台偏好），写盘+改 state。 */
+    fun applyCropAlign(i: Int) {
+        cropAlignIndex = i.coerceIn(0, 1)
+        PlayerSettings.setCropAlign(context, cropAlignIndex)
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     // v1.4.8 A7：短剧模式状态——进页默认关，不持久化；快照只在模式开着
@@ -881,6 +896,11 @@ fun PlayerScreen(
     // 首次组合只记录不动作。v0.96.2：嵌入模式也参与（直播页手动横屏按钮要不断流），
     // sensor 本身依然只在独立页跑（上面的 LaunchedEffect 有 embedded 守卫）。
     val cfgOrientation = LocalConfiguration.current.orientation
+    // v1.5.5：320dp 窄屏标志——单行控制栏隐藏上一集/下一集（见下面单行栏）；
+    // 判定照 LiveScreen.kt 的 isNarrow 现成写法（screenWidthDp 阈值比较）。
+    // 320dp 上两颗 36dp 钮 + 间距占约 76dp，进度条只剩约 30dp、拖不动；
+    // 360dp 及以上保持原样。
+    val isNarrowScreen = LocalConfiguration.current.screenWidthDp <= 320
     LaunchedEffect(cfgOrientation) {
         val prev = lastCfgOrientation
         lastCfgOrientation = cfgOrientation
@@ -900,6 +920,53 @@ fun PlayerScreen(
     // v0.294.45：原地全屏也算全屏——沉浸式窗口和画面档位都按全屏走，
     // 方向、沉浸式、档位仍只有这一处说了算，不再另起一套控制器。
     val fullscreenNow = !embedded || isFullscreen || cfgOrientation == Configuration.ORIENTATION_LANDSCAPE
+    // v1.5.5：贴底裁剪的尺寸输入——当前流的真实画面比例。Media3 读
+    // PlayerManager.videoSize，libmpv 读 MpvPlayerManager.videoSize
+    //（video-params 观察）；尺寸未到时沿用上次缓存的比例，避免换集间隙
+    // 反复跳回居中裁剪；两路都长期无尺寸时不启动贴底。
+    val media3VideoSize by PlayerManager.videoSize.collectAsState()
+    val mpvVideoSize by MpvPlayerManager.videoSize.collectAsState()
+    val currentVideoAspect: Float? = when (engine) {
+        // v1.5.5 fix1：Media3 画面比例乘 pixelWidthHeightRatio——变形像素
+        // 源只算宽高会把比例算错，贴底跟着错。
+        PlayerEngine.MEDIA3 -> media3VideoSize
+            ?.takeIf { it.width > 0 && it.height > 0 }
+            ?.let { it.width.toFloat() * it.pixelWidthHeightRatio / it.height }
+        else -> mpvVideoSize
+            ?.takeIf { it.first > 0 && it.second > 0 }
+            ?.let { it.first.toFloat() / it.second }
+    }
+    var cachedVideoAspect by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(currentVideoAspect) {
+        if (currentVideoAspect != null) cachedVideoAspect = currentVideoAspect
+    }
+    // v1.5.5 fix1：换媒体即清缓存——旧比例不能沿用到新流，新尺寸未到前
+    // 不按旧比例算贴底（否则换集瞬间按错比例撑高贴底，闪一下）。
+    LaunchedEffect(playUrl, engine) {
+        cachedVideoAspect = 0f
+    }
+    val videoAspect: Float? = currentVideoAspect
+        ?: cachedVideoAspect.takeIf { it > 0f }
+    // v1.5.5：两处应用点（本效应与 PlayerView 工厂）共用的有效档位——内层
+    // resizeMode 在贴底裁剪时仍保持 ZOOM：外层布局已按视频比例撑高做
+    // 裁剪，内层 FIT 会在比例有零头/变形像素时上下留黑边、破坏贴底；
+    // ZOOM 则始终填满视图，比例误差只变成多裁一点边，不动底边。
+    val appliedResizeIdx = effectiveResizeIndex(shortDramaMode, fullscreenNow, resizeIndex)
+    // v1.5.5：贴底裁剪是否生效——只在全屏裁剪档、贴底选项、视频比容器
+    // 更“瘦高”（纵向溢出）时生效；短剧模式强制裁剪（竖屏源横向溢出）与
+    // 竖屏小窗恒适应都不走这里；尺寸未就绪时先回落居中裁剪，尺寸一到
+    // 再切贴底（一次布局跳变，上次比例有缓存不反复跳）。
+    // v1.5.5 fix1：竖屏/近方形源（比例 < 1）不贴底——9:16 源在 2.172:1
+    // 屏上贴底只露底部约 26%，比原来居中裁剪更差。
+    val containerAspect = if (containerSize.height > 0) {
+        containerSize.width.toFloat() / containerSize.height
+    } else {
+        0f
+    }
+    val useBottomCrop = fullscreenNow && appliedResizeIdx == 1 && !shortDramaMode &&
+        cropAlignIndex == PlayerSettings.CROP_ALIGN_BOTTOM &&
+        videoAspect != null && containerAspect > 0f && videoAspect < containerAspect &&
+        videoAspect >= 1f
     // v0.124.0：全屏状态驱动窗口沉浸式（全出血），与上面的方向/恢复逻辑互不干涉
     LaunchedEffect(fullscreenNow) {
         if (fullscreenNow) applyImmersiveFullscreen() else restorePlayerWindow()
@@ -908,15 +975,25 @@ fun PlayerScreen(
     }
     // v1.0.6：退出播放页时把全屏状态清掉，日志气泡恢复显示。
     DisposableEffect(Unit) {
-        onDispose { PlayerManager.setPlayerFullscreen(false) }
+        onDispose {
+            PlayerManager.setPlayerFullscreen(false)
+            EngineHost.setBottomCropActive(false)
+        }
     }
     LaunchedEffect(fullscreenNow, playerView, engine, resizeIndex, shortDramaMode) {
-        val idx = effectiveResizeIndex(shortDramaMode, fullscreenNow, resizeIndex)
         if (engine == PlayerEngine.MEDIA3) {
-            playerView?.resizeMode = RESIZE_MODES[idx].first
+            playerView?.resizeMode = RESIZE_MODES[appliedResizeIdx].first
         } else {
-            EngineHost.setAspectMode(idx)
+            EngineHost.setAspectMode(appliedResizeIdx)
         }
+    }
+    // v1.5.5：贴底裁剪状态同步给 EngineHost（字幕样式 choke 点：贴底时
+    // 置顶字幕强制落到底部），并把当前样式按生效值重应用一次；退出播放页
+    // 时复位，免得残留状态影响下次进页。重应用本身是幂等的（只设字幕
+    // 大小/颜色/描边/位置），贴底开关切换时字幕位置立即跟上，不等重播。
+    LaunchedEffect(useBottomCrop, playerView, engine) {
+        EngineHost.setBottomCropActive(useBottomCrop)
+        EngineHost.applySubtitleStyle(PlayerSettings.subtitleStyle.value, playerView)
     }
 
     // 播放 / 切集：先保存上一集进度，再播新地址（带断点续播）
@@ -2086,12 +2163,20 @@ fun PlayerScreen(
         playUrl.isNotBlank() && !isLive &&
             cfgOrientation == Configuration.ORIENTATION_PORTRAIT
     )
+    // v1.5.5：全屏竖条底色——种子色往黑兑 80%，只动全屏路径；竖屏内嵌
+    // 保持原来的种子色（圆角遮罩与 Tab 栏共用同一 seedColor，不动）。
+    // 灰绿/灰蓝竖条难看即种子色原样透出，兑黑后只剩淡淡的色调。
+    val pillarboxColor = if (fullscreenNow) {
+        lerp(backgroundSeed ?: Color.Black, Color.Black, 0.8f)
+    } else {
+        backgroundSeed ?: Color.Black
+    }
     // v1.5.4：NEON GLASS 2.0——嵌入 16:9 容器 24dp 圆角（视频与控制层一起裁圆，
     // 悬浮玻璃栏与诊断浮层都落在圆角内）；全屏/满屏保持满幅，不裁角。
     Box(
         modifier = (if (embedded && !isFullscreen && cfgOrientation != Configuration.ORIENTATION_LANDSCAPE)
             Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(NeonGlass.CardRadius))
-        else Modifier.fillMaxSize()).background(backgroundSeed ?: Color.Black)
+        else Modifier.fillMaxSize()).background(pillarboxColor)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -2149,6 +2234,7 @@ fun PlayerScreen(
                     }
                 }
             }
+            .onSizeChanged { containerSize = it }
     ) {
         if (playUrl.isBlank()) {
             // v1.1.12：播不了别只剩一行“没有”——给一句指引和返回换线路的入口。
@@ -2173,6 +2259,21 @@ fun PlayerScreen(
                 }
             }
         } else {
+            // v1.5.5：贴底裁剪——视频视图按真实比例撑高（高 = 宽 / 视频比例）、
+            // 贴底对齐，顶部溢出由全屏父容器（即屏幕）裁掉；其余情况保持满幅。
+            // SurfaceView 的画面由 SurfaceFlinger 单独合成，Compose 的 clip
+            // 裁不到视频层（见 v1.5.4 四角遮罩注释），全屏时容器即屏幕、溢出
+            // 在屏外，不另加 clip；字幕层见 EngineHost.setBottomCropActive。
+            // v1.5.5 fix1：顺序锁死——fillMaxWidth() 必须在 aspectRatio()
+            // 之前：先把宽度钉到容器宽，aspectRatio 收到的约束里
+            // minWidth==maxWidth，才会落到“按 maxWidth 定尺寸”的兜底
+            // 分支；调过来它收到的约束不同，会静默退回“适配进容器”、
+            // 贴底失效且无任何报错，别改顺序。
+            val videoModifier = if (useBottomCrop && videoAspect != null) {
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().aspectRatio(videoAspect)
+            } else {
+                Modifier.fillMaxSize()
+            }
             // v0.20.0：双引擎渲染二选一——Media3 用 PlayerView，libmpv 用 MpvVideoView（SurfaceView）；
             // key(engine) 保证切换内核时重建画面
             key(engine) {
@@ -2190,7 +2291,8 @@ fun PlayerScreen(
                                 setShowPreviousButton(false)
                                 // v1.4.9：建画笔即按有效比例走（短剧模式强制裁剪），
                                 // 不先写死 FIT 再等应用效应纠正；换内核重建后仍是裁剪。
-                                resizeMode = RESIZE_MODES[effectiveResizeIndex(shortDramaMode, fullscreenNow, resizeIndex)].first
+                                // v1.5.5：与档位应用效应共用 appliedResizeIdx，两处同步。
+                                resizeMode = RESIZE_MODES[appliedResizeIdx].first
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2221,7 +2323,7 @@ fun PlayerScreen(
                             if (playerView === v) playerView = null
                         }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = videoModifier,
                 )
                 // v0.109.0 A2：播放中屏幕常亮（keepScreenOn=true），暂停/切内核/退出时恢复 false，
                 // 否则视频播放时按系统息屏设置熄屏；key videoView 保证切内核时先清旧画面再置新画面
@@ -3019,33 +3121,38 @@ fun PlayerScreen(
                             onClick = { EngineHost.togglePlayPause() },
                             size = 36.dp,
                         )
-                        val hasPrev = PlaySession.episodeIndex > 0
-                        val hasNext = PlaySession.currentLine()?.episodes
-                            ?.getOrNull(PlaySession.episodeIndex + 1) != null
-                        RoundControlButton(
-                            icon = Icons.Filled.SkipPrevious,
-                            desc = "上一集",
-                            onClick = {
-                                if (hasPrev) switchEpisode(
-                                    PlaySession.lineIndex,
-                                    PlaySession.episodeIndex - 1,
-                                )
-                            },
-                            tint = if (hasPrev) Color.White else Color.White.copy(alpha = 0.5f),
-                            size = 36.dp,
-                        )
-                        RoundControlButton(
-                            icon = Icons.Filled.SkipNext,
-                            desc = "下一集",
-                            onClick = {
-                                if (hasNext) switchEpisode(
-                                    PlaySession.lineIndex,
-                                    PlaySession.episodeIndex + 1,
-                                )
-                            },
-                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.5f),
-                            size = 36.dp,
-                        )
+                        // v1.5.5：320dp 窄屏隐藏上一集/下一集——两颗 36dp 钮 +
+                        // 间距约 76dp 让给进度条；切集仍可走选集、片尾自动下一集
+                        // 与手势，不丢入口。360dp 及以上保持原样。
+                        if (!isNarrowScreen) {
+                            val hasPrev = PlaySession.episodeIndex > 0
+                            val hasNext = PlaySession.currentLine()?.episodes
+                                ?.getOrNull(PlaySession.episodeIndex + 1) != null
+                            RoundControlButton(
+                                icon = Icons.Filled.SkipPrevious,
+                                desc = "上一集",
+                                onClick = {
+                                    if (hasPrev) switchEpisode(
+                                        PlaySession.lineIndex,
+                                        PlaySession.episodeIndex - 1,
+                                    )
+                                },
+                                tint = if (hasPrev) Color.White else Color.White.copy(alpha = 0.5f),
+                                size = 36.dp,
+                            )
+                            RoundControlButton(
+                                icon = Icons.Filled.SkipNext,
+                                desc = "下一集",
+                                onClick = {
+                                    if (hasNext) switchEpisode(
+                                        PlaySession.lineIndex,
+                                        PlaySession.episodeIndex + 1,
+                                    )
+                                },
+                                tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.5f),
+                                size = 36.dp,
+                            )
+                        }
                         RoundControlButton(
                             icon = Icons.Filled.List,
                             desc = "选集",
@@ -3374,6 +3481,30 @@ fun PlayerScreen(
                                 )
                             }
                         }
+                        // v1.5.5：裁剪对齐——只在裁剪档有意义；贴底（默认）保底部字幕，
+                        // 居中与原来完全一致。显式双选项（倍速菜单同款做法），不做隐藏手势。
+                        // 短剧模式强制裁剪不走贴底逻辑（竖屏源横向溢出），行不显示。
+                        if (appliedResizeIdx == 1 && !shortDramaMode) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("裁剪对齐", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.height(4.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                V5Chip(
+                                    text = "贴底",
+                                    selected = cropAlignIndex == PlayerSettings.CROP_ALIGN_BOTTOM,
+                                    onClick = { applyCropAlign(PlayerSettings.CROP_ALIGN_BOTTOM) },
+                                )
+                                V5Chip(
+                                    text = "居中",
+                                    selected = cropAlignIndex == PlayerSettings.CROP_ALIGN_CENTER,
+                                    onClick = { applyCropAlign(PlayerSettings.CROP_ALIGN_CENTER) },
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(12.dp))
                         Text("播放", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(4.dp))
@@ -3656,19 +3787,24 @@ fun PlayerScreen(
             // v1.2.22：自定义弹幕接口（LogVar 站）编辑态
             val customHostsRaw by ds.customHostsRaw.collectAsState()
             val customHosts by ds.customHosts.collectAsState()
-            var showCustomHostsDialog by remember { mutableStateOf(false) }
-            var customHostsDraft by remember { mutableStateOf("") }
+            // v1.5.5：编辑草稿与子弹窗开关改 rememberSaveable——外层弹窗开关在
+            // ViewModel 里（重建不丢），但这里的草稿是 remember，重建即丢；
+            // 改后旋转/系统回收回来，子弹窗与未确认的草稿都在。进行中的保存/
+            // 重启标志（pluginSaving 等）与插件状态重读项不持久化——重建后
+            // LaunchedEffect 会重读，飞行中的操作重建即失效，留 true 会卡死 UI。
+            var showCustomHostsDialog by rememberSaveable { mutableStateOf(false) }
+            var customHostsDraft by rememberSaveable { mutableStateOf("") }
             // v1.3.25 合并 8：内置弹幕接口编辑态
             val builtinHost by ds.builtinHost.collectAsState()
-            var showBuiltinHostDialog by remember { mutableStateOf(false) }
-            var builtinHostDraft by remember { mutableStateOf("") }
+            var showBuiltinHostDialog by rememberSaveable { mutableStateOf(false) }
+            var builtinHostDraft by rememberSaveable { mutableStateOf("") }
             // v1.4.8 A5：插件弹幕源（danmu-service CUSTOM_HOSTS env）编辑态
-            var showPluginHostsDialog by remember { mutableStateOf(false) }
-            var pluginHostsDraft by remember { mutableStateOf("") }
+            var showPluginHostsDialog by rememberSaveable { mutableStateOf(false) }
+            var pluginHostsDraft by rememberSaveable { mutableStateOf("") }
             var pluginHostsSaved by remember { mutableStateOf("") }
             // v1.4.8 A5：上次保存失败的草稿——失败时保留，重开编辑弹窗时优先恢复，
             // 否则会被 pluginHostsSaved 覆盖、用户得重输。
-            var pluginHostsFailedDraft by remember { mutableStateOf<String?>(null) }
+            var pluginHostsFailedDraft by rememberSaveable { mutableStateOf<String?>(null) }
             var pluginDefVersion by remember { mutableStateOf<String?>(null) }
             var pluginInstalled by remember { mutableStateOf(false) }
             var pluginRunning by remember { mutableStateOf(false) }

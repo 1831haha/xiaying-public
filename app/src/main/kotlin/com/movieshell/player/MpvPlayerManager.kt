@@ -18,6 +18,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * libmpv 播放器封装（v0.20.0：可选第二引擎）。
@@ -62,6 +65,15 @@ object MpvPlayerManager {
     /** v0.208.0：最近一次画面档位（-1=未设置过）；拉伸档依赖容器尺寸，surface 尺寸变化时需重算。 */
     @Volatile private var currentAspectMode: Int = -1
     @Volatile private var lastPositionMs: Long = 0L
+    /**
+     * v1.5.5：当前流的真实画面尺寸（video-params/dw/dh 观察，已含宽高比
+     * 修正；换流/停播时清掉，防旧尺寸冒充新流）。Media3 侧对应
+     * PlayerManager.videoSize；贴底裁剪算视频比例用，双引擎统一走宽高比。
+     */
+    @Volatile private var videoW: Int = 0
+    @Volatile private var videoH: Int = 0
+    private val _videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
+    val videoSize: StateFlow<Pair<Int, Int>?> = _videoSize.asStateFlow()
     // v1.3.25 审查修（TeleAgent L2）：本次起播时 mpv 日志长度基线——mpvLogTail
     // 只读这之后的新内容，旧集的解码失败行不进下一集的判定。
     @Volatile private var logTailBaselineBytes: Long = 0L
@@ -130,9 +142,22 @@ object MpvPlayerManager {
     private val observer = object : MPVLib.EventObserver {
         override fun eventProperty(property: String) {}
         override fun eventProperty(property: String, value: Long) {
-            // v1.3.25 合并 7：aid 变了 = 音轨切了（含 mpv 自己按默认选轨），
-            // 重新读 track-list 更新齿轮页的选中态。
-            if (property == "aid") runCatching { executor.execute { refreshAudioTracks() } }
+            when (property) {
+                // v1.3.25 合并 7：aid 变了 = 音轨切了（含 mpv 自己按默认选轨），
+                // 重新读 track-list 更新齿轮页的选中态。
+                "aid" -> runCatching { executor.execute { refreshAudioTracks() } }
+                // v1.5.5：视频尺寸变化（首播/切分辨率都到这里），宽高齐了即推流。
+                // v1.5.5 fix1：观察 dw/dh（已含宽高比修正），w/h 不带修正、变形
+                // 像素源比例会算错，见 mpv 手册 video-params 一节。
+                "video-params/dw" -> {
+                    videoW = value.toInt()
+                    publishVideoSizeIfReady()
+                }
+                "video-params/dh" -> {
+                    videoH = value.toInt()
+                    publishVideoSizeIfReady()
+                }
+            }
         }
         override fun eventProperty(property: String, value: Double) {
             when (property) {
@@ -171,6 +196,11 @@ object MpvPlayerManager {
                 PlaybackDiagnostic.finishAttempt(TraceOutcome.SUCCESS)
             }
         }
+    }
+
+    /** v1.5.5：宽高都有效时把画面尺寸推给 videoSize 流；只在齐了时推一次，不反复推。 */
+    private fun publishVideoSizeIfReady() {
+        if (videoW > 0 && videoH > 0) _videoSize.value = videoW to videoH
     }
 
     /**
@@ -231,6 +261,10 @@ object MpvPlayerManager {
                 MPVLib.observeProperty("pause", MPVLib.MPV_FORMAT_FLAG)
                 // v1.3.25 合并 7：监听 aid，音轨切换后刷新选中态（见 observer）。
                 MPVLib.observeProperty("aid", MPVLib.MPV_FORMAT_INT64)
+                // v1.5.5：监听视频尺寸（贴底裁剪算比例用；见 observer 的 video-params 分支）。
+                // v1.5.5 fix1：dw/dh 已含宽高比修正，w/h 不带修正。
+                MPVLib.observeProperty("video-params/dw", MPVLib.MPV_FORMAT_INT64)
+                MPVLib.observeProperty("video-params/dh", MPVLib.MPV_FORMAT_INT64)
                 MPVLib.addObserver(observer)
                 // M38：初始化时画面可能已在排队期间销毁——直接 attach 会抛
                 // 异常进 catch、把 initFailed 粘滞成永久不可用。改走
@@ -241,7 +275,9 @@ object MpvPlayerManager {
                 // execIfReady 静默丢掉——初始化一完成就把当前档位与字幕
                 // 样式重放一次（仍排 executor，不与 init 任务抢顺序）。
                 if (currentAspectMode >= 0) setAspectMode(currentAspectMode)
-                lastSubtitleStyle?.let { applySubtitleStyle(it) }
+                // v1.5.5 fix1：重放也走 EngineHost.effectiveSubtitleStyle 换算——
+                // 直调自身 applySubtitleStyle 会绕过贴底置顶强转落底。
+                lastSubtitleStyle?.let { applySubtitleStyle(EngineHost.effectiveSubtitleStyle(it)) }
                 // v1.3.25 合并 5：init 完成即按当前档位挂 Anime4K（M32 同款重放；
                 // applyAnime4K 内部排 executor，不与 init 任务抢顺序）。
                 applyAnime4K(Anime4K.fromKey(PlayerSettings.anime4kMode.value))
@@ -441,6 +477,10 @@ object MpvPlayerManager {
         lastPositionMs = 0L
         lastDurationMs = 0L
         sawExpandedPlaylist = false
+        // v1.5.5：起播清掉旧画面尺寸——新流尺寸未到前不拿旧比例算贴底裁剪。
+        videoW = 0
+        videoH = 0
+        _videoSize.value = null
         // v1.3.25 审查修（TeleAgent L2）：记下本次起播时日志文件长度，mpvLogTail
         // 只读这之后的新内容——同一 mpv 实例内切集不重启，旧集的解码失败行
         // 会留在日志尾里，下一集网络失败时误判成解码失败、提前跳步换内核。
@@ -637,6 +677,10 @@ object MpvPlayerManager {
         lastPositionMs = 0L
         lastDurationMs = 0L
         sawExpandedPlaylist = false
+        // v1.5.5：停播清掉画面尺寸，免得下一流沿用旧比例算贴底裁剪。
+        videoW = 0
+        videoH = 0
+        _videoSize.value = null
         // v1.3.25 合并 7：停播清掉音轨列表，免得齿轮页还挂着上一文件的轨。
         PlayerManager.publishMpvAudioTracks(emptyList())
         // v1.3.21：停播丢弃下载窗口内未补发的 seek，不串到下一集。

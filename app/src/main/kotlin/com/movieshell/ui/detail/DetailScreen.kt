@@ -2608,6 +2608,10 @@ private fun DetailTabBar(
     danmakuSettingsEnabled: Boolean = true,
 ) {
     val reducedMotion = rememberReducedMotion()
+    // v1.5.5：320dp 窄屏——Tab 区五 Tab＋弹幕胶囊＋双 40dp 钮，每 Tab 只剩
+    // 约 24dp，16sp 加粗两字约 32dp 会被截；窄屏时“弹幕”胶囊只留拨动开关、
+    // Tab 字号各降 2sp。判定照 LiveScreen.kt 的 isNarrow 现成写法。
+    val narrowScreen = LocalConfiguration.current.screenWidthDp <= 320
     val cs = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2654,7 +2658,9 @@ private fun DetailTabBar(
                             text = tab.label,
                             color = if (selected) cs.primary else cs.onSurfaceVariant,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            fontSize = if (selected) 16.sp else 15.sp,
+                            // v1.5.5：窄屏字号各降 2sp（藏“弹幕”文字后每 Tab 约
+                            // 31dp，14sp 加粗两字 28dp 放得下；不降仍截字）。
+                            fontSize = if (selected) (if (narrowScreen) 14.sp else 16.sp) else (if (narrowScreen) 13.sp else 15.sp),
                             maxLines = 1,
                         )
                     }
@@ -2678,13 +2684,17 @@ private fun DetailTabBar(
                 .clickable { onToggleDanmaku() }
                 .padding(horizontal = 8.dp),
         ) {
-            Text(
-                text = "弹幕",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (danmakuEnabled) cs.primary else cs.onSurfaceVariant,
-                maxLines = 1,
-            )
-            Spacer(Modifier.width(6.dp))
+            // v1.5.5：窄屏藏“弹幕”两字（只留拨动开关，省约 34dp 给 Tab 区）——
+            // 开关旁边的设置齿轮仍是弹幕设置入口，开关本身照常点按。
+            if (!narrowScreen) {
+                Text(
+                    text = "弹幕",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (danmakuEnabled) cs.primary else cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             Box(
                 modifier = Modifier
                     .size(width = 34.dp, height = 20.dp)

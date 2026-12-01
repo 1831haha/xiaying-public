@@ -597,14 +597,42 @@ object EngineHost {
     }
 
     /**
+     * v1.5.5：贴底裁剪是否生效——生效时画面顶部已被裁出屏，字幕位置置顶
+     * 会看不见；applySubtitleStyle 在此把置顶强制落到底部。由 PlayerScreen
+     * 在贴底状态变化时同步（setBottomCropActive），退出播放页时复位。
+     * 只转这一次调用，不写盘、不改用户存档。
+     */
+    @Volatile
+    private var bottomCropActive = false
+
+    fun setBottomCropActive(active: Boolean) {
+        bottomCropActive = active
+    }
+
+    /**
+     * v1.5.5 fix1：贴底裁剪时的字幕位置换算（不依赖 PlayerView）——贴底
+     * 生效时置顶强制落到底部，否则原样。applySubtitleStyle 与 libmpv
+     * init 重放共用同一转换，别各写一份 if（会再次走偏）。
+     */
+    fun effectiveSubtitleStyle(style: SubtitleStyle): SubtitleStyle =
+        if (bottomCropActive && style.position == SubtitleStyle.POS_TOP) {
+            style.copy(position = SubtitleStyle.POS_BOTTOM)
+        } else {
+            style
+        }
+
+    /**
      * v0.21.0：字幕样式应用（双引擎）。Media3 需传当前 PlayerView；
      * libmpv 走 mpv 属性（sub-font-size/sub-color/sub-border 等）。
      */
     fun applySubtitleStyle(style: SubtitleStyle, playerView: PlayerView?) {
+        // v1.5.5：贴底裁剪时顶部已裁掉，置顶字幕强制落到底部，否则看不见；
+        // 居中/适应时原样通过（换算见 effectiveSubtitleStyle）。
+        val effective = effectiveSubtitleStyle(style)
         if (currentEngine() == PlayerEngine.MEDIA3) {
-            playerView?.let { PlayerManager.applySubtitleStyle(it, style) }
+            playerView?.let { PlayerManager.applySubtitleStyle(it, effective) }
         } else {
-            MpvPlayerManager.applySubtitleStyle(style)
+            MpvPlayerManager.applySubtitleStyle(effective)
         }
     }
 

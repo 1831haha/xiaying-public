@@ -245,7 +245,9 @@ internal fun PlayerSeekBar(
                     else ((sliderState.value - r.start) / span).coerceIn(0f, 1f)
                 }
                 // Canvas 的 onDraw 不是 @Composable 上下文，主题色必须在外层先取出来。
-                // v1.5.4：流动亮点相位也在外层取（减动效时为 0，亮点静止在已播末端）。
+                // v1.5.5：流动亮点相位以 State 形式取到外层（减动效时为 0，亮点静止
+                // 在已播末端），.value 只在下面的 onDraw 里读——读在 composition
+                // 里会让整条 Slider 每帧重组，读在 draw 里只触发重绘。
                 val reducedMotion = rememberReducedMotion()
                 val flowFraction = rememberNeonFlowFraction(reducedMotion)
                 val cs = MaterialTheme.colorScheme
@@ -299,7 +301,7 @@ internal fun PlayerSeekBar(
                             // v1.5.4 fix（TA P1-1）：radialGradient 必须显式传 center/radius——
                             // 不传时 shader 按整个 Canvas（高只有 3dp）生成，半径仅 1.5dp，
                             // 9dp 的圆采到的几乎全是透明端，亮点根本画不出来。
-                            val spotX = playedEnd * if (reducedMotion) 1f else flowFraction
+                            val spotX = playedEnd * if (reducedMotion) 1f else flowFraction.value
                             val spotRadius = 9.dp.toPx()
                             drawCircle(
                                 brush = Brush.radialGradient(

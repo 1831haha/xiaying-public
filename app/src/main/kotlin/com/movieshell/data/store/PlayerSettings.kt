@@ -50,6 +50,12 @@ object PlayerSettings {
     private const val KEY_SPEED = "player_speed"
     /** v0.125.0：全屏画面比例档位（0=适应 1=裁剪 2=拉伸） */
     private const val KEY_RESIZE_MODE = "player_resize_mode"
+    /** v1.5.5：裁剪档对齐（0=贴底 1=居中，默认贴底） */
+    private const val KEY_CROP_ALIGN = "player_crop_align"
+
+    /** v1.5.5：裁剪档对齐——贴底（默认，保底部字幕）/ 居中（与原来一致）。 */
+    const val CROP_ALIGN_BOTTOM = 0
+    const val CROP_ALIGN_CENTER = 1
     /** v0.255.0：拉伸默认档位一次性迁移标记（见 getResizeMode） */
     private const val KEY_RESIZE_MODE_MIGRATED = "player_resize_mode_migrated_v255"
     /** v0.125.0：歌词颜色 ARGB（0=跟随主题色） */
@@ -453,6 +459,17 @@ object PlayerSettings {
     fun setResizeMode(context: Context, mode: Int) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putInt(KEY_RESIZE_MODE, mode.coerceIn(0, 2)).apply()
+    }
+
+    /** v1.5.5：取裁剪档对齐（0 贴底 / 1 居中，默认贴底）。 */
+    fun getCropAlign(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_CROP_ALIGN, CROP_ALIGN_BOTTOM).coerceIn(0, 1)
+
+    /** v1.5.5：记忆裁剪档对齐。 */
+    fun setCropAlign(context: Context, mode: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_CROP_ALIGN, mode.coerceIn(0, 1)).apply()
     }
 
 }
