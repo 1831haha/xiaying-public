@@ -44,4 +44,38 @@ class PlayerGestureMathTest {
         assertEquals(dur, PlayerGestureMath.scrubTarget(dur - 1000L, 1000f, 1000f, dur))
         assertEquals(60_600L, PlayerGestureMath.scrubTarget(60_000L, 1f, 1000f, dur))
     }
+
+    @Test
+    fun doubleTapZoneSplitsIntoThirds() {
+        // v1.5.11：双击三区——左 1/3 快退、右 1/3 快进、中间播停；边界落在中间区。
+        assertEquals(PlayerGestureMath.DoubleTapZone.LEFT, PlayerGestureMath.doubleTapZone(0f, 900f))
+        assertEquals(PlayerGestureMath.DoubleTapZone.LEFT, PlayerGestureMath.doubleTapZone(299f, 900f))
+        assertEquals(PlayerGestureMath.DoubleTapZone.CENTER, PlayerGestureMath.doubleTapZone(300f, 900f))
+        assertEquals(PlayerGestureMath.DoubleTapZone.CENTER, PlayerGestureMath.doubleTapZone(450f, 900f))
+        assertEquals(PlayerGestureMath.DoubleTapZone.CENTER, PlayerGestureMath.doubleTapZone(600f, 900f))
+        assertEquals(PlayerGestureMath.DoubleTapZone.RIGHT, PlayerGestureMath.doubleTapZone(601f, 900f))
+        assertEquals(PlayerGestureMath.DoubleTapZone.RIGHT, PlayerGestureMath.doubleTapZone(900f, 900f))
+        assertEquals(PlayerGestureMath.DoubleTapZone.CENTER, PlayerGestureMath.doubleTapZone(100f, 0f))
+    }
+
+    @Test
+    fun doubleTapWindowOnlyCountsSecondTapInTime() {
+        // v1.5.11：300ms 内第二击才算双击；无上一击、超窗一律不算。
+        assertEquals(true, PlayerGestureMath.isDoubleTap(1300L, 1000L))
+        assertEquals(true, PlayerGestureMath.isDoubleTap(1300L, 1000L, 300L))
+        assertEquals(false, PlayerGestureMath.isDoubleTap(1301L, 1000L))
+        assertEquals(false, PlayerGestureMath.isDoubleTap(1000L, 0L))
+        assertEquals(false, PlayerGestureMath.isDoubleTap(500L, 1000L))
+    }
+
+    @Test
+    fun doubleTapSeekStepsTenSecondsAndClamps() {
+        // v1.5.11：双击步长与横滑一致（10 秒），两端夹住；中间区不 seek。
+        val dur = 300_000L
+        assertEquals(50_000L, PlayerGestureMath.doubleTapSeekTarget(60_000L, dur, PlayerGestureMath.DoubleTapZone.LEFT))
+        assertEquals(70_000L, PlayerGestureMath.doubleTapSeekTarget(60_000L, dur, PlayerGestureMath.DoubleTapZone.RIGHT))
+        assertEquals(0L, PlayerGestureMath.doubleTapSeekTarget(5_000L, dur, PlayerGestureMath.DoubleTapZone.LEFT))
+        assertEquals(dur, PlayerGestureMath.doubleTapSeekTarget(dur - 5_000L, dur, PlayerGestureMath.DoubleTapZone.RIGHT))
+        assertEquals(null, PlayerGestureMath.doubleTapSeekTarget(60_000L, dur, PlayerGestureMath.DoubleTapZone.CENTER))
+    }
 }

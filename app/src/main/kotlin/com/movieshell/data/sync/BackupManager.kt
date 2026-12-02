@@ -2,6 +2,7 @@ package com.movieshell.data.sync
 
 import android.content.Context
 import android.util.Log
+import com.movieshell.core.log.LogBus
 import com.movieshell.core.util.AtomicFile
 import com.movieshell.core.util.StoragePaths
 import com.movieshell.data.novel.BookSourceManager
@@ -193,6 +194,10 @@ object BackupManager {
      */
     private const val DAILY_BACKUP_FILE = "backup_daily.json"
 
+    /** v1.5.11 fix1（TA P2-2）：新备份先落的临时文件名（filesDir 内；写失败
+     * 世代链不动；残留的 .new 不在世代名录里，设置页看不到，下次写覆盖）。 */
+    private const val DAILY_BACKUP_TMP_FILE = "backup_daily.new"
+
     fun dailyBackupFile(context: Context): File = File(context.filesDir, DAILY_BACKUP_FILE)
 
     /** 是否有每日自动备份可恢复。 */
@@ -209,6 +214,44 @@ object BackupManager {
         val f = dailyBackupFile(context)
         if (!f.isFile) return@withContext RestoreResult.Failed("没有每日自动备份")
         val text = runCatching { f.readText() }.getOrNull()
+            ?: return@withContext RestoreResult.Failed("自动备份读取失败")
+        importJson(context, text)
+    }
+
+    /** v1.5.11：每日自动备份的一代（文件＋时间＋展示标签）。 */
+    data class DailyBackupInfo(val file: File, val time: Long) {
+        val label: String get() = BackupGenerations.generationLabel(file)
+    }
+
+    /** v1.5.11：每日自动备份的代列表（新→旧），供设置页按代恢复。 */
+    fun dailyBackupGenerations(context: Context): List<DailyBackupInfo> =
+        BackupGenerations.listGenerations(context.filesDir)
+            .map { DailyBackupInfo(it, it.lastModified()) }
+
+    /** v1.5.11：写新一代每日备份（先写临时文件，成功后再滚动、落盘）。
+     * fix1（TA P2-2）：旧写法先滚动再写，写失败 + WorkManager retry 会
+     * 一轮轮滚掉三代；现在写失败世代链不动，retry 只重写临时文件。 */
+    fun writeDailyBackup(context: Context, json: String): Boolean {
+        val dir = context.filesDir
+        val tmp = File(dir, DAILY_BACKUP_TMP_FILE)
+        if (!AtomicFile.writeText(tmp, json)) {
+            LogBus.w(TAG, "每日自动备份写入失败")
+            runCatching { tmp.delete() }
+            return false
+        }
+        if (!BackupGenerations.commitNewGeneration(dir, tmp)) {
+            LogBus.w(TAG, "每日自动备份落盘失败")
+            runCatching { tmp.delete() }
+            return false
+        }
+        return true
+    }
+
+    /** v1.5.11：恢复指定代的每日备份（只认 filesDir 内的世代文件，防路径穿越）。 */
+    suspend fun restoreDailyBackupAt(context: Context, file: File): RestoreResult = withContext(Dispatchers.IO) {
+        val allowed = BackupGenerations.listGenerations(context.filesDir)
+        if (file !in allowed) return@withContext RestoreResult.Failed("不是有效的备份代")
+        val text = runCatching { file.readText() }.getOrNull()
             ?: return@withContext RestoreResult.Failed("自动备份读取失败")
         importJson(context, text)
     }

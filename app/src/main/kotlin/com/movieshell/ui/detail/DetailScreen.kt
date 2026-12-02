@@ -165,6 +165,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import coil.compose.AsyncImage
+import com.movieshell.data.download.CoverSaver
 import com.movieshell.data.download.DownloadManager
 import com.movieshell.domain.model.Episode
 import com.movieshell.domain.model.Site
@@ -451,6 +452,8 @@ fun DetailScreen(
     var lastMagnetUrl by remember { mutableStateOf("") }
     // v0.21.0：封面点开放大
     var showCoverDialog by remember { mutableStateOf(false) }
+    // v1.5.11：封面存相册进行中（防连点）
+    var savingCover by remember { mutableStateOf(false) }
     val coverUrl = detail?.vodPic.orEmpty().ifBlank { fallbackPic }
 
     // v0.168.0：收藏已去掉（与追剧重复），片单选择一并删除
@@ -2520,6 +2523,33 @@ fun DetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     contentScale = ContentScale.Fit,
                 )
+                // v1.5.11：封面存相册入口（按钮自带点击，内层消费不触发外层关闭）。
+                Button(
+                    onClick = {
+                        if (savingCover) return@Button
+                        savingCover = true
+                        scope.launch {
+                            try {
+                                when (val r = CoverSaver.saveToGallery(context, coverUrl)) {
+                                    is CoverSaver.SaveResult.Ok ->
+                                        AppToast.show(
+                                            context,
+                                            if (r.queued) "已加入下载，完成后到相册查看" else "已保存到相册",
+                                            long = false,
+                                        )
+                                    is CoverSaver.SaveResult.Failed ->
+                                        AppToast.show(context, "保存失败：${r.reason}", long = true)
+                                }
+                            } finally {
+                                savingCover = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp),
+                    enabled = !savingCover,
+                ) {
+                    Text(if (savingCover) "保存中…" else "保存到相册")
+                }
             }
         }
     }

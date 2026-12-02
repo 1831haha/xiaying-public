@@ -43,11 +43,13 @@ class SourceProbeWorker(
         val context = applicationContext
         val tasks = SourceProbe.buildTasks(context)
         val total = tasks.size
+        // v1.5.11：本轮检测的统一时间戳（各条记录与报告共用，展示的“上次检测”才一致）。
+        val now = System.currentTimeMillis()
         val records = Collections.synchronizedList(mutableListOf<ProbeRecord>())
         val done = AtomicInteger(0)
         try {
             SourceProbe.probeAll(tasks) { task, res ->
-                records += res.toRecord(task.kind, task.name, task.label)
+                records += res.toRecord(task.kind, task.name, task.label, now)
                 val d = done.incrementAndGet()
                 setProgress(workDataOf("done" to d, "total" to total, "label" to task.label))
             }
@@ -67,7 +69,7 @@ class SourceProbeWorker(
         // 信号量排队不在此限）；排队等信号量的探测取消后仍会启动（阻塞 API
         // 拦不住），总耗时不是 8 秒。
         currentCoroutineContext().ensureActive()
-        SourceProbeStore.saveReport(context, ProbeReport(System.currentTimeMillis(), records))
+        SourceProbeStore.saveReport(context, ProbeReport(now, records))
         val ok = records.count { it.status == "OK" }
         val slow = records.count { it.status == "SLOW" }
         val fail = records.count { it.status == "FAIL" }

@@ -1561,29 +1561,29 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
     var isRestoringBackup by remember { mutableStateOf(false) }
     // v1.3.25 合并 8：每日自动备份恢复入口——展开时查一次。
     var hasDailyBackup by remember { mutableStateOf(false) }
-    var dailyBackupTime by remember { mutableStateOf(0L) }
+    // v1.5.11：每日备份多代（最新＋第 1 代＋第 2 代），按代恢复。
+    var dailyGenerations by remember { mutableStateOf<List<BackupManager.DailyBackupInfo>>(emptyList()) }
     // v1.3.25 UI 优化：恢复进行中状态——大备份恢复要几秒，行面禁用防连点。
     var isRestoringDaily by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         hasPreSnapshot = BackupManager.hasPreRestoreSnapshot(context)
         hasDailyBackup = BackupManager.hasDailyBackup(context)
-        dailyBackupTime = BackupManager.dailyBackupTime(context)
+        dailyGenerations = BackupManager.dailyBackupGenerations(context)
     }
-    val dailyBackupTimeText = remember(dailyBackupTime) {
-        if (dailyBackupTime > 0) {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(dailyBackupTime))
+    fun dailyGenTimeText(time: Long): String =
+        if (time > 0) {
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(time))
         } else {
             ""
         }
-    }
-    fun restoreDailyBackup() {
+    fun restoreDailyBackup(info: BackupManager.DailyBackupInfo) {
         if (isRestoringDaily) return
         isRestoringDaily = true
         scope.launch {
             try {
-                when (val r = BackupManager.restoreDailyBackup(context)) {
+                when (val r = BackupManager.restoreDailyBackupAt(context, info.file)) {
                     is BackupManager.RestoreResult.Ok ->
-                        AppToast.show(context, "已从每日自动备份恢复", long = false)
+                        AppToast.show(context, "已从每日自动备份（${info.label}）恢复", long = false)
                     is BackupManager.RestoreResult.Failed ->
                         AppToast.show(context, "恢复失败：${r.reason}", long = true)
                 }
@@ -1712,19 +1712,10 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
                     subtitle = "从 JSON 备份文件恢复订阅、当前规则、追剧、书架、音乐、直播",
                     onClick = { importLauncher.launch("application/json") },
                 )
-                // v1.3.25 合并 8：每日自动备份恢复入口（每天静默备一份，单文件覆盖）
+                // v1.5.11：每日自动备份多代恢复（每天静默备一份，三代滚动）。
                 // v1.3.25 UI 优化：无备份时也留一行灰态说明（用户才知道有每日备份），
                 // 恢复中行面禁用防连点。
-                if (hasDailyBackup) {
-                    SegItem(
-                        position = if (isLastRow && !hasPreSnapshot) SegPos.Last else SegPos.Middle,
-                        icon = Icons.Outlined.Schedule,
-                        title = "恢复每日自动备份",
-                        subtitle = if (isRestoringDaily) "正在恢复…" else "每天自动备份一次，最新：$dailyBackupTimeText",
-                        enabled = !isRestoringDaily,
-                        onClick = { restoreDailyBackup() },
-                    )
-                } else {
+                if (dailyGenerations.isEmpty()) {
                     SegItem(
                         position = if (isLastRow && !hasPreSnapshot) SegPos.Last else SegPos.Middle,
                         icon = Icons.Outlined.Schedule,
@@ -1732,6 +1723,17 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
                         subtitle = "暂无备份，今晚首次备份后可用",
                         enabled = false,
                     )
+                } else {
+                    dailyGenerations.forEachIndexed { idx, info ->
+                        SegItem(
+                            position = if (idx == dailyGenerations.lastIndex && isLastRow && !hasPreSnapshot) SegPos.Last else SegPos.Middle,
+                            icon = Icons.Outlined.Schedule,
+                            title = "恢复每日自动备份（${info.label}）",
+                            subtitle = if (isRestoringDaily) "正在恢复…" else "每天自动备份一次，${dailyGenTimeText(info.time)}",
+                            enabled = !isRestoringDaily,
+                            onClick = { restoreDailyBackup(info) },
+                        )
+                    }
                 }
                 // v0.216.0（C15）：上次恢复中断/失败后留下的恢复前快照
                 if (hasPreSnapshot) {
@@ -1778,16 +1780,7 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
                     onClick = { importLauncher.launch("application/json") },
                     divider = hasDailyBackup || hasPreSnapshot,
                 )
-                if (hasDailyBackup) {
-                    SettingsRow(
-                        icon = Icons.Outlined.Schedule,
-                        title = "恢复每日自动备份",
-                        subtitle = if (isRestoringDaily) "正在恢复…" else "每天自动备份一次，最新：$dailyBackupTimeText",
-                        onClick = { restoreDailyBackup() },
-                        clickable = !isRestoringDaily,
-                        divider = hasPreSnapshot,
-                    )
-                } else {
+                if (dailyGenerations.isEmpty()) {
                     // v1.3.25 UI 优化：无备份时也留一行灰态说明（与 Card 分支同款）。
                     Box(Modifier.alpha(0.45f)) {
                         SettingsRow(
@@ -1797,6 +1790,17 @@ internal fun BackupExpandBlock(style: SettingRowStyle, isLastRow: Boolean) {
                             onClick = {},
                             clickable = false,
                             divider = hasPreSnapshot,
+                        )
+                    }
+                } else {
+                    dailyGenerations.forEachIndexed { idx, info ->
+                        SettingsRow(
+                            icon = Icons.Outlined.Schedule,
+                            title = "恢复每日自动备份（${info.label}）",
+                            subtitle = if (isRestoringDaily) "正在恢复…" else "每天自动备份一次，${dailyGenTimeText(info.time)}",
+                            onClick = { restoreDailyBackup(info) },
+                            clickable = !isRestoringDaily,
+                            divider = idx != dailyGenerations.lastIndex || hasPreSnapshot,
                         )
                     }
                 }

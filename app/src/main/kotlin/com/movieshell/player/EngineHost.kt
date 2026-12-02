@@ -339,6 +339,11 @@ object EngineHost {
                 MpvPlayerManager.play(url, effHeaders, startPositionMs, subtitleUrl, live, proxyAddr = proxyAddr)
             }
             actualEngine = if (dispatched) eng else null
+            // v1.5.11 fix1（WorkBuddy P1-1）：起播已提交给引擎，播放会话存活——
+            // 告诉 PY 代理清扫线程别停服（暂停/缓冲空闲超 10 分钟也不停），
+            // 否则播放器手里的代理 URL 变死链，续播/seek 报错。未提交（false）
+            // 时不标记，重试/换内核的下一次 play() 会再标记。
+            if (dispatched) PyLocalProxyServer.setPlaybackActive(true)
             if (!dispatched) {
                 // v1.4.6 A1.1：起播未提交（静默早返），Attempt 失败终结。
                 PlaybackDiagnostic.finishAttempt(TraceOutcome.FAILED)
@@ -440,6 +445,10 @@ object EngineHost {
     }
 
     fun stop() {
+        // v1.5.11 fix1（WorkBuddy P1-1）：会话结束，代理恢复空闲停服。
+        // 切集/换内核是“停→马上再播”，play() 会立刻重新标记，中间
+        // 几十毫秒的窗口清扫线程够不着（60 秒才巡查一次）。
+        PyLocalProxyServer.setPlaybackActive(false)
         // v1.3.17：两个引擎都停——只停「当前」引擎时，失败转移来回切后
         // 实际在播的可能是另一个（mpv 的分片播放列表还在自推进），
         // 退出播放页就停不干净。停空闲引擎是 no-op。

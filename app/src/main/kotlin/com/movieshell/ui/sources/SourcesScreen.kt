@@ -324,6 +324,8 @@ private data class GridFileItem(
     val enabled: Boolean = true,
     /** v0.24.0：批量检测结果徽标 */
     val probe: SourceProbe.Result? = null,
+    /** v1.5.11：该条探活结果的检测时间（epoch 毫秒；0 表示未知） */
+    val probeCheckedAt: Long = 0L,
 )
 
 /** v0.86.0：批量检测目标（检测 tab 列表展示用） */
@@ -352,11 +354,24 @@ private fun ProbeDot(probe: SourceProbe.Result?) {
     Spacer(Modifier.width(4.dp))
 }
 
+/** v1.5.11：探活状态文案（结果＋上次检测时间；老记录无时间时只显示结果）。 */
+private fun probeStatusText(probe: SourceProbe.Result?, checkedAt: Long): String {
+    val status = when (probe) {
+        is SourceProbe.Result.Ok -> "正常"
+        is SourceProbe.Result.Slow -> "缓慢"
+        is SourceProbe.Result.Fail -> "失败"
+        is SourceProbe.Result.Unsupported -> "不支持"
+        null -> return ""
+    }
+    return if (checkedAt > 0) "$status · ${SourceProbeStore.agoText(checkedAt)}" else status
+}
+
 /** v0.86.0：检测 tab 的逐源结果行——名称 + 状态徽标 + 耗时/失败原因 */
 @Composable
 private fun ProbeResultRow(
     target: ProbeTarget,
     result: SourceProbe.Result?,
+    checkedAt: Long = 0L,
     onAiChatClick: () -> Unit = {},
 ) {
         val color = when (result) {
@@ -431,6 +446,15 @@ private fun ProbeResultRow(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = msText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // v1.5.11：单条检测时间（老记录无时间时不显示）。
+                if (checkedAt > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = SourceProbeStore.agoText(checkedAt),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -807,6 +831,10 @@ fun SourcesScreen(
     fun probeOf(kind: String, name: String): SourceProbe.Result? =
         probeMap[SourceProbeStore.probeKey(kind, name)]?.toResult()
 
+    /** v1.5.11：取某源的检测时间（各 tab 状态文案用，老记录为 0） */
+    fun probeCheckedAtOf(kind: String, name: String): Long =
+        probeMap[SourceProbeStore.probeKey(kind, name)]?.checkedAt ?: 0L
+
     /** 派生给 SubscriptionCard 的只读视图（key -> Result） */
     val probeResultView = remember(probeMap) {
         probeMap.mapValues { it.value.toResult() }
@@ -1006,6 +1034,7 @@ fun SourcesScreen(
                         "drpy 规则 · ${it.sizeKb} KB", it.name == active, false,
                         enabled = itemEnabled(TAB_JS, it.name),
                         probe = probeOf(TAB_JS, it.name),
+                        probeCheckedAt = probeCheckedAtOf(TAB_JS, it.name),
                     )
                 }
             }
@@ -1017,6 +1046,7 @@ fun SourcesScreen(
                         "hipy 规则 · ${it.sizeKb} KB", it.name == active, false,
                         enabled = itemEnabled(TAB_PY, it.name),
                         probe = probeOf(TAB_PY, it.name),
+                        probeCheckedAt = probeCheckedAtOf(TAB_PY, it.name),
                     )
                 }
             }
@@ -1025,6 +1055,7 @@ fun SourcesScreen(
                     TAB_PHP, it.name, it.name, it.detail, it.enabled, false,
                     enabled = itemEnabled(TAB_PHP, it.name),
                     probe = probeOf(TAB_PHP, it.name),
+                    probeCheckedAt = probeCheckedAtOf(TAB_PHP, it.name),
                 )
             }
             TAB_WEB -> {
@@ -1034,6 +1065,7 @@ fun SourcesScreen(
                         TAB_WEB, it.fileName, it.name, it.url, it.fileName == active, false,
                         enabled = itemEnabled(TAB_WEB, it.fileName),
                         probe = probeOf(TAB_WEB, it.fileName),
+                        probeCheckedAt = probeCheckedAtOf(TAB_WEB, it.fileName),
                     )
                 }
             }
@@ -1044,6 +1076,7 @@ fun SourcesScreen(
                         TAB_WEBPARSE, it.fileName, it.name, it.url, it.fileName == active, false,
                         enabled = itemEnabled(TAB_WEBPARSE, it.fileName),
                         probe = probeOf(TAB_WEBPARSE, it.fileName),
+                        probeCheckedAt = probeCheckedAtOf(TAB_WEBPARSE, it.fileName),
                     )
                 }
             }
@@ -1121,6 +1154,8 @@ fun SourcesScreen(
 
     // ---------- 长按菜单 / 信息 / 删除确认 ----------
     var menuItem by remember { mutableStateOf<GridFileItem?>(null) }
+    // v1.5.11：站内规则编辑器——正在编辑的规则（js / py / php 走 App 内编辑器）。
+    var editItem by remember { mutableStateOf<GridFileItem?>(null) }
     var infoItem by remember { mutableStateOf<GridFileItem?>(null) }
     var deleteItemState by remember { mutableStateOf<GridFileItem?>(null) }
     // v1.1.14：待删压缩包（zip 文件名），弹窗确认后调 ZipPySourceStore.deleteZip，整包删除
@@ -1985,6 +2020,7 @@ fun SourcesScreen(
                         ProbeResultRow(
                             target = ProbeTarget(r.kind, r.name, r.label),
                             result = r.toResult(),
+                            checkedAt = r.checkedAt,
                             onAiChatClick = onAiChatClick,
                         )
                     }
@@ -2062,7 +2098,11 @@ fun SourcesScreen(
                 }
                 MenuRow(Icons.Filled.Edit, "文件编辑") {
                     menuItem = null
-                    if (file == null || !openFileWithEditor(context, file)) {
+                    // v1.5.11：js / py / php 走 App 内规则编辑器（可回退 .bak）；
+                    // 其他 kind 仍回退到系统文本编辑器。
+                    if (item.kind == TAB_JS || item.kind == TAB_PY || item.kind == TAB_PHP) {
+                        editItem = item
+                    } else if (file == null || !openFileWithEditor(context, file)) {
                         AppToast.show(context, "没有可用的文本编辑器", long = true)
                     }
                 }
@@ -2096,6 +2136,20 @@ fun SourcesScreen(
                     deleteItemState = item
                 }
             }
+        }
+    }
+
+    // ---- v1.5.11：站内规则编辑器 ----
+    editItem?.let { item ->
+        val file = previewKindDir(context, item.kind)?.let { File(it, item.fileName) }
+        if (file != null) {
+            RuleEditorDialog(
+                fileName = item.fileName,
+                kind = item.kind,
+                file = file,
+                onDismiss = { editItem = null },
+                onSaved = { refreshTab(item.kind) },
+            )
         }
     }
 
@@ -2509,6 +2563,16 @@ private fun FileCard(
             )
             Spacer(Modifier.width(4.dp))
             ProbeDot(item.probe)
+            // v1.5.11：源测活状态文案（结果＋上次检测时间），与徽标同一来源。
+            if (item.probe != null) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = probeStatusText(item.probe, item.probeCheckedAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
             if (item.isActive) {
                 Icon(
                     imageVector = Icons.Filled.Check,

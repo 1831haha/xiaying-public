@@ -81,4 +81,54 @@ object RuleFileStore {
                 )
             }
     }
+
+    // ---------- v1.5.11：站内规则编辑器 ----------
+
+    /** 编辑器一次读写的文本上限（2MB；超限不读不写，防大文件吃爆内存）。 */
+    const val MAX_RULE_TEXT_BYTES = 2 * 1024 * 1024
+
+    /** 读整份规则文本；文件不存在/超大/读失败返回 null。 */
+    fun readRuleText(file: File): String? = runCatching {
+        if (!file.isFile || file.length() > MAX_RULE_TEXT_BYTES) return null
+        file.readText(Charsets.UTF_8)
+    }.getOrNull()
+
+    /** 上一版备份文件（同目录，文件名后加 .bak）。 */
+    fun ruleBackupFile(file: File): File = File(file.parentFile, file.name + ".bak")
+
+    fun hasRuleBackup(file: File): Boolean = ruleBackupFile(file).isFile
+
+    /**
+     * 按 kind 校验规则文本（非空＋kind 特征），合法返回 null，否则返回错误文案。
+     * 只做“别把规则删空/删错文件”的兜底，不做全量语法校验——规则语法由引擎跑时再验。
+     */
+    fun validateRule(kind: String, text: String): String? {
+        if (text.isBlank()) return "规则内容不能为空"
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_RULE_TEXT_BYTES) return "规则超过 2MB，无法保存"
+        return when (kind) {
+            "js" -> if (!text.contains("rule") && !text.contains("WeBox.define")) {
+                "JS 规则里没找到 rule 声明，确认没删错"
+            } else {
+                null
+            }
+            "py" -> if (!text.contains("class Spider")) "PY 规则里没找到 class Spider，确认没删错" else null
+            "php" -> if (!text.contains("Spider") && !text.contains("function")) {
+                "PHP 规则里没找到可执行内容，确认没删错"
+            } else {
+                null
+            }
+            else -> null
+        }
+    }
+
+    /** 写规则文本：先把旧版拷成 .bak（改坏可恢复上一版），再覆盖写。 */
+    fun writeRuleText(file: File, text: String): Boolean = runCatching {
+        file.parentFile?.mkdirs()
+        if (file.isFile) file.copyTo(ruleBackupFile(file), overwrite = true)
+        file.writeText(text, Charsets.UTF_8)
+        true
+    }.getOrElse { e ->
+        Log.w("RuleFileStore", "写规则失败：${file.name}", e)
+        false
+    }
 }

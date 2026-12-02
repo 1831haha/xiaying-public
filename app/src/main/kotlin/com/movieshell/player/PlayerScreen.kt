@@ -2448,8 +2448,18 @@ fun PlayerScreen(
             Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
+                    // v1.5.11：双击三区 seek——第一次轻点先等 300ms 看有没有
+                    // 第二击（有则按区快退/快进/播停，无则按旧逻辑切控制层），
+                    // 300ms 内的第二击直接消费，不再切控制层。
+                    var lastTapUpTime = 0L
+                    var pendingTapJob: Job? = null
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        // v1.5.11 fix1（WorkBuddy P2-1）：新一手势一开始就取消上一击
+                        // 挂起的控制栏切换——否则 300ms 内接着横滑/长按，job 会在
+                        // 手势中途翻控制栏。双击判定只看 lastTapUpTime，不受影响。
+                        pendingTapJob?.cancel()
+                        pendingTapJob = null
                         var mode = 0 // 0=未定 1=水平 2=垂直
                         // v0.21.0：400ms 内无滑动视为长按 → 3x 快放，松手恢复原倍速
                         var longPressed = false
@@ -2502,6 +2512,11 @@ fun PlayerScreen(
                                     uiVm.gestureHint = null
                                 }
                             }
+                            // v1.5.11 fix1（TA P2-1）：非 tap 手势结束清双击状态——
+                            // 否则“轻点 → 300ms 内长按 → 再轻点”会拿第一击的旧
+                            // 时间戳被 isDoubleTap 误判为双击而 seek（长按本身
+                            // 400ms 才触发、窗口其实已过，这里是显式兜底）。
+                            lastTapUpTime = 0L
                             return@awaitEachGesture
                         }
                         if (slopChange == null || mode == 0) {
@@ -2510,9 +2525,56 @@ fun PlayerScreen(
                             // 覆盖层已认领上滑切集时不切换：覆盖层先消费竖滑，手势层
                             // 的 slop 随即失败，若照旧切换会把控制栏藏掉、覆盖层随
                             // 控制栏消失而中途解散，切集流产。
-                            if (!swipeNextOverlayClaimed && !uiVm.locked) uiVm.controlsVisible = !uiVm.controlsVisible
+                            // v1.5.11：双击三区 seek——300ms 内的第二击按区处理，
+                            // 不切控制层；第一击先挂起，等超时窗过了再切控制层。
+                            if (!swipeNextOverlayClaimed && !uiVm.locked) {
+                                val now = SystemClock.uptimeMillis()
+                                if (PlayerGestureMath.isDoubleTap(now, lastTapUpTime)) {
+                                    pendingTapJob?.cancel()
+                                    pendingTapJob = null
+                                    lastTapUpTime = 0L
+                                    val zone = PlayerGestureMath.doubleTapZone(down.position.x, size.width.toFloat())
+                                    when (zone) {
+                                        PlayerGestureMath.DoubleTapZone.LEFT,
+                                        PlayerGestureMath.DoubleTapZone.RIGHT -> {
+                                            if (!isLive && playUrl.isNotBlank()) {
+                                                val target = PlayerGestureMath.doubleTapSeekTarget(
+                                                    EngineHost.currentPosition(),
+                                                    EngineHost.duration(),
+                                                    zone,
+                                                )
+                                                if (target != null) {
+                                                    EngineHost.seekTo(target)
+                                                    uiVm.gestureHint =
+                                                        if (zone == PlayerGestureMath.DoubleTapZone.LEFT) "« 快退 10 秒" else "快进 10 秒 »"
+                                                }
+                                            }
+                                        }
+                                        PlayerGestureMath.DoubleTapZone.CENTER -> {
+                                            if (playUrl.isNotBlank()) {
+                                                val wasPlaying = EngineHost.isPlayingNow()
+                                                EngineHost.togglePlayPause()
+                                                uiVm.gestureHint = if (wasPlaying) "已暂停" else "开始播放"
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    lastTapUpTime = now
+                                    pendingTapJob?.cancel()
+                                    pendingTapJob = launch {
+                                        delay(PlayerGestureMath.DOUBLE_TAP_TIMEOUT_MS)
+                                        if (!swipeNextOverlayClaimed && !uiVm.locked) {
+                                            uiVm.controlsVisible = !uiVm.controlsVisible
+                                        }
+                                    }
+                                }
+                            }
                             return@awaitEachGesture
                         }
+                        // v1.5.11 fix1（TA P2-1）：一旦确认是滑动（非 tap），清双击
+                        // 状态——否则“轻点 → 300ms 内极速横滑 → 再轻点”会拿第一击
+                        // 的旧时间戳被 isDoubleTap 误判为双击而 seek。
+                        lastTapUpTime = 0L
                         var last = slopChange.position
                         var accX = 0f
                         var accY = 0f

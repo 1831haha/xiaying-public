@@ -31,6 +31,8 @@ data class ProbeRecord(
     val reason: String = "",
     /** v1.0.9：失效分类（SourceProbe.FailCategory.name；老记录为空，按未知处理） */
     val category: String = "",
+    /** v1.5.11：该条结果的检测时间（epoch 毫秒；老记录为 0，展示时按“未知”处理） */
+    val checkedAt: Long = 0L,
 )
 
 @Serializable
@@ -40,12 +42,17 @@ data class ProbeReport(
 )
 
 /** SourceProbe.Result（不可序列化）<-> ProbeRecord（可落盘）互转 */
-fun SourceProbe.Result.toRecord(kind: String, name: String, label: String): ProbeRecord =
+fun SourceProbe.Result.toRecord(
+    kind: String,
+    name: String,
+    label: String,
+    checkedAt: Long = 0L,
+): ProbeRecord =
     when (this) {
-        is SourceProbe.Result.Ok -> ProbeRecord(kind, name, label, "OK", ms)
-        is SourceProbe.Result.Slow -> ProbeRecord(kind, name, label, "SLOW", ms)
-        is SourceProbe.Result.Fail -> ProbeRecord(kind, name, label, "FAIL", 0L, reason, category.name)
-        is SourceProbe.Result.Unsupported -> ProbeRecord(kind, name, label, "UNSUPPORTED")
+        is SourceProbe.Result.Ok -> ProbeRecord(kind, name, label, "OK", ms, checkedAt = checkedAt)
+        is SourceProbe.Result.Slow -> ProbeRecord(kind, name, label, "SLOW", ms, checkedAt = checkedAt)
+        is SourceProbe.Result.Fail -> ProbeRecord(kind, name, label, "FAIL", 0L, reason, category.name, checkedAt)
+        is SourceProbe.Result.Unsupported -> ProbeRecord(kind, name, label, "UNSUPPORTED", checkedAt = checkedAt)
     }
 
 fun ProbeRecord.toResult(): SourceProbe.Result = when (status) {

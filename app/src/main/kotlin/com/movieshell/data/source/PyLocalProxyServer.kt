@@ -83,6 +83,46 @@ object PyLocalProxyServer {
     @Volatile
     private var baseUrl: String? = null
 
+    /** v1.5.11：懒启动＋崩溃自愈——上次被用到的时间（epoch 毫秒；0=从未用过）。 */
+    @Volatile
+    private var lastUsedAt: Long = 0L
+
+    /**
+     * v1.5.11 fix1（WorkBuddy P1-1）：播放会话是否存活。EngineHost.play()
+     * 提交起播时置 true，EngineHost.stop() 时清 false。会话存活（含暂停、
+     * 后台暂停）期间清扫线程不得停服——播放器手里已下发的代理 URL 是
+     * 规则执行时一次性拼出的，播放中不再重取；停服会让暂停超 10 分钟再按
+     * 播放打到死端口报错（旧版常驻无此问题，是懒启动引入的回归）。
+     * 只认“会话存活”，不认“正在出声”：暂停、全量缓冲后无请求时也保住。
+     */
+    @Volatile
+    private var playbackActive = false
+
+    fun setPlaybackActive(active: Boolean) {
+        playbackActive = active
+    }
+
+    fun isPlaybackActive(): Boolean = playbackActive
+
+    /** v1.5.11：空闲多久停服（10 分钟不用就停，下次播放再起）。 */
+    const val IDLE_STOP_TIMEOUT_MS = 10 * 60 * 1000L
+
+    /** v1.5.11：清扫线程巡查间隔（60 秒）。 */
+    private const val SWEEP_INTERVAL_MS = 60_000L
+
+    @Volatile
+    private var sweeperStarted = false
+
+    /** v1.5.11：纯函数——服务存活且空闲超限即该停（单测覆盖）。
+     * fix1：播放会话存活时不算空闲（见 playbackActive 注释）。 */
+    fun shouldStopIdle(
+        nowMs: Long,
+        lastUsedMs: Long,
+        timeoutMs: Long = IDLE_STOP_TIMEOUT_MS,
+        playbackActive: Boolean = false,
+    ): Boolean =
+        !playbackActive && lastUsedMs > 0L && nowMs >= lastUsedMs && nowMs - lastUsedMs > timeoutMs
+
     /**
      * TA 复审 M13：开关关 ≠ 不注入。关掉时规则照旧拼出代理地址，服务
      * 改走直通模式——只验 token、不调桥，直接 302 回原始直链。开关只
@@ -143,6 +183,8 @@ object PyLocalProxyServer {
      * "http://127.0.0.1:<端口>/proxy?token=<token>"（getProxyUrl 再拼
      * &do=py&sid=…&xyproxy=1，规则再拼 &url=）；失败返回 null，调用方
      * 注入空串走直链降级。
+     * v1.5.11：懒启动——空闲超 10 分钟由清扫线程停服，下次播放再起；
+     * 崩溃自愈——服务死了清陈旧引用，下次调用重绑。
      */
     @Synchronized
     fun ensureStarted(): String? {
@@ -151,7 +193,10 @@ object PyLocalProxyServer {
         // 但新播放不再拿死端口）。
         val alive = server
         if (alive != null && baseUrl != null) {
-            if (alive.isAlive()) return baseUrl
+            if (alive.isAlive()) {
+                lastUsedAt = System.currentTimeMillis()
+                return baseUrl
+            }
             Log.w(TAG, "PY 本机代理服务已停止，重绑")
             LogBus.w(TAG, "PY 本机代理服务已停止，重绑")
             server = null
@@ -164,6 +209,8 @@ object PyLocalProxyServer {
             val base = "http://127.0.0.1:$port/proxy?token=$tokenHex"
             server = srv
             baseUrl = base
+            lastUsedAt = System.currentTimeMillis()
+            startSweeperOnce()
             Log.i(TAG, "PY 本机代理已启动：127.0.0.1:$port（仅本机）")
             LogBus.i(TAG, "PY 本机代理已启动（仅本机）")
             base
@@ -174,11 +221,75 @@ object PyLocalProxyServer {
         }
     }
 
+    /** v1.5.11：停服并清基址（空闲清扫与崩溃清理共用；下次 ensureStarted() 重绑）。
+     * fix1（TA P2-3）：只停“观测到的那一个”——若调用时 server 已被重建
+     * （新播放调 ensureStarted 换了新实例），不动新服务。 */
+    @Synchronized
+    private fun stopServerLocked(expected: NanoHTTPD? = null) {
+        val srv = server
+        if (expected != null && srv !== expected) return
+        server = null
+        baseUrl = null
+        runCatching { srv?.stop() }.onFailure { Log.w(TAG, "PY 本机代理停服失败", it) }
+    }
+
+    /** v1.5.11：清扫线程（daemon，首次启动时起一次）：每 60 秒查一次——
+     * 存活且空闲超 10 分钟则停服（不用时不常驻）；server 非空但已死
+     * 则清陈旧引用并记日志，下次 ensureStarted() 重绑。 */
+    private fun startSweeperOnce() {
+        if (sweeperStarted) return
+        sweeperStarted = true
+        Thread({
+            while (true) {
+                try {
+                    Thread.sleep(SWEEP_INTERVAL_MS)
+                } catch (e: InterruptedException) {
+                    return@Thread
+                }
+                sweepOnce()
+            }
+        }, "py-proxy-sweeper").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** v1.5.11：一次清扫（供清扫线程调用）。
+     * fix1（TA P2-3）：观测（读 server/lastUsedAt）与停服分两步走有竞态——
+     * 判后、停前可能有新播放拿锁刷新 lastUsedAt 并拿到基址；停服动作一律
+     * 走锁内复验的 stopIfIdleLocked()，不直接停。 */
+    private fun sweepOnce() {
+        val srv = server ?: return
+        if (!srv.isAlive()) {
+            Log.w(TAG, "PY 本机代理已死，清陈旧引用，下次播放重建")
+            LogBus.w(TAG, "PY 本机代理已死，清陈旧引用，下次播放重建")
+            stopServerLocked(expected = srv)
+            return
+        }
+        stopIfIdleLocked()
+    }
+
+    /** 锁内复验空闲才停（供清扫线程调用；判与停同一把锁，堵住竞态）。 */
+    @Synchronized
+    private fun stopIfIdleLocked() {
+        val srv = server ?: return
+        if (!srv.isAlive()) {
+            stopServerLocked(expected = srv)
+            return
+        }
+        if (!shouldStopIdle(System.currentTimeMillis(), lastUsedAt, playbackActive = playbackActive)) return
+        Log.i(TAG, "PY 本机代理空闲超 10 分钟，停服")
+        LogBus.i(TAG, "PY 本机代理空闲超 10 分钟，停服")
+        stopServerLocked(expected = srv)
+    }
+
     private class Server : NanoHTTPD("127.0.0.1", 0) {
         override fun serve(session: IHTTPSession): Response = handle(session)
     }
 
     private fun handle(session: IHTTPSession): Response {
+        // v1.5.11：任何一次请求都算“在用”，刷新空闲计时（清扫线程据此停服）。
+        lastUsedAt = System.currentTimeMillis()
         if ((session.uri ?: "/") != "/proxy") {
             return text(NanoHTTPD.Response.Status.NOT_FOUND, "not found")
         }
