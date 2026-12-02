@@ -1539,13 +1539,17 @@ object NovelSourceEngine {
     /** v1.5.8：详情规则是否 JSON 形（`$.` 路径或 `{{}}` 模板）——体是 JSON 时才走 JSON 分支，CSS 规则源不受影响。
      * v1.5.9（WorkBuddy P2-3）：原先 `contains("$.")` 口径比目录门宽——规则里任何位置
      * 出现 `$.` 字面量都算 JSON；收紧为“以 `$.`/`<js>` 开头，或含 `{{$.`/`{{result`/
-     * `{{baseUrl`/`{{java.` 模板块”，与 isJsonTemplateRule 同款词汇表。 */
+     * `{{baseUrl`/`{{java.` 模板块”，与 isJsonTemplateRule 同款词汇表。
+     * v1.5.10（TA P2-2）：补 `contains("{$.")`——阅读 innerRule 单花括号内嵌形
+     * `{$.toc}` 不以 `$.` 开头、无 `{{`，1.5.9 收紧后被误判回 HTML 路径取空；
+     * CSS 规则不可能含 `{$.`，不会重新放宽给 HTML 源。 */
     private fun isJsonDetailRule(rule: String): Boolean {
         val t = rule.trimStart()
         // WorkBuddy P2-4：@js: 开头的详情规则同样跑在 JSON 体上（调用方已判体为 JSON）。
         // 不动 isJsonListRule——搜索/目录门控无 JSON 体前置判断，@js: 在 HTML 体上仍走通用路径。
         return t.startsWith("$.") || t.startsWith("<js>") || t.startsWith("@js:") || rule.contains("{{$.") ||
-            rule.contains("{{result") || rule.contains("{{baseUrl") || rule.contains("{{java.")
+            rule.contains("{{result") || rule.contains("{{baseUrl") || rule.contains("{{java.") ||
+            rule.contains("{$.")
     }
 
     /**

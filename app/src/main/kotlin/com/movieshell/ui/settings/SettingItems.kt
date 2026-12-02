@@ -852,6 +852,23 @@ private fun settingRowContent(
                 },
             )
         }
+        SettingsLayoutStore.ITEM_SAME_TITLE -> {
+            // v1.5.10：详情页同名剧区开关（默认开）——只关详情页的区（不搜也不显示）；
+            // 播放失败自动换源不受影响，仍按原逻辑搜别源同名剧。
+            val sameTitleSection by PlayerSettings.sameTitleSection.collectAsState()
+            SettingRowContent(
+                icon = Icons.Outlined.Movie,
+                title = "同名剧",
+                subtitle = if (sameTitleSection) "详情页显示其他源同名剧" else "关闭",
+                onClick = { PlayerSettings.setSameTitleSection(context, !sameTitleSection) },
+                trailing = {
+                    AppSwitch(
+                        checked = sameTitleSection,
+                        onCheckedChange = { PlayerSettings.setSameTitleSection(context, it) },
+                    )
+                },
+            )
+        }
         // v0.27.7：重力感应自动横屏（默认开）
         else -> {
             val gravityRotate by PlayerSettings.gravityRotate.collectAsState()

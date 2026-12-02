@@ -1307,7 +1307,10 @@ object LegadoJsEngine {
             // v1.5.9（TA P3-4）：`@js:` 代码到规则尾都是 JS，里面的 `||` 是 JS 逻辑或，
             // 不是 `||` 备选分隔——顶层遇到 @js: 后余下整段不再切分（多行 @js: 代码里的
             // 裸 `||` 原先会被误切）。`{{...}}` 块内（depth>0）与字符串内的 @js: 不触发。
-            if (!inSingle && !inDouble && depth == 0 && rule.startsWith("@js:", i)) {
+            // v1.5.10（TA P2-1）：停切只对多行链生效——单行 `A@js:code||B` 的备选仍要先切
+            // （v1.2.24 语义：第一条取空时回退第二条；不停切会把 `||B` 吞进 JS 代码，
+            // `$.name` 在 JS 里是非法引用 → 整条失败）。规则含换行即多行链。
+            if (!inSingle && !inDouble && depth == 0 && rule.contains('\n') && rule.startsWith("@js:", i)) {
                 i = rule.length
                 break
             }

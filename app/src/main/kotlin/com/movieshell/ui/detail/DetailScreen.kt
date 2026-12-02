@@ -176,6 +176,7 @@ import com.movieshell.data.store.DownloadSettings
 import com.movieshell.data.store.DownloadTask
 import com.movieshell.data.source_mgr.DrpySourceManager
 import com.movieshell.data.store.FollowStore
+import com.movieshell.data.store.PlayerSettings
 import com.movieshell.data.store.SourceHealthStore
 import com.movieshell.data.store.SearchHistoryStore
 import com.movieshell.core.log.LogBus
@@ -312,6 +313,8 @@ fun DetailScreen(
     var fallbackPic by remember(vodId) { mutableStateOf("") }
     // v1.1.20：搜完标记——搜完为空时显示“其他源暂无同名剧”，不再整区隐藏。
     var sameTitleDone by remember { mutableStateOf(false) }
+    // v1.5.10：同名剧区开关（默认开；关时不搜也不显示，播放失败自动换源不受影响）。
+    val sameTitleSectionEnabled by PlayerSettings.sameTitleSection.collectAsState()
     val sameTitleRepo = remember {
         SiteRepository(
             drpyEngine = DrpySourceManager.drpyEngineAdapter,
@@ -912,7 +915,15 @@ fun DetailScreen(
     // v1.2.10：同名剧搜索等主线任务完成再跑——原来详情一回来就全源扇出搜，
     // 跟自动播放抢 PY 引擎和网络，播半天起不来。等自动播放落定（已播或已失败，
     // 不再解析中）再搜；没可播剧集时不等，直接搜。只跑一次，换集不重搜。
-    LaunchedEffect(sameTitleKey) {
+    LaunchedEffect(sameTitleKey, sameTitleSectionEnabled) {
+        // v1.5.10：开关关时不搜、已搜到的也清掉（海报兜底同源，同停）。
+        if (!sameTitleSectionEnabled) {
+            sameTitleGroups = emptyList()
+            fallbackPic = ""
+            sameTitleSearching = false
+            sameTitleDone = false
+            return@LaunchedEffect
+        }
         if (sameTitleKey.isBlank()) return@LaunchedEffect
         // 门没开就等着（主线任务进行中）；门一开就搜。门内直接读播放状态，
         // 不能读包好的 val，否则 snapshotFlow 观测不到变化。
@@ -1822,39 +1833,42 @@ fun DetailScreen(
                                     )
                                     Spacer(Modifier.height(8.dp))
                                     Text(
-                                        text = "这个源没有可播剧集，下滑看看同名剧、换源试试",
+                                        // v1.5.10：同名剧区关时不提同名剧，按钮也不出（区不存在，点它无处可滑）。
+                                        text = if (sameTitleSectionEnabled) "这个源没有可播剧集，下滑看看同名剧、换源试试" else "这个源没有可播剧集，换个源试试",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Spacer(Modifier.height(20.dp))
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                listState.animateScrollToItem(
-                                                    (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+                                    if (sameTitleSectionEnabled) {
+                                        Button(
+                                            onClick = {
+                                                scope.launch {
+                                                    listState.animateScrollToItem(
+                                                        (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+                                                    )
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                                            contentPadding = PaddingValues(0.dp),
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.shadow(8.dp, RoundedCornerShape(50), spotColor = Color(0xFF22C55E)),
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            listOf(Color(0xFF15803D), Color(0xFF166534)), // v1.2.14 E片：白字压绿渐变左端只有 2.28:1，改 #15803D（5.02:1）/#166534（7.13:1）
+                                                        ),
+                                                    )
+                                                    .padding(horizontal = 26.dp, vertical = 12.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    "看看同名剧，换源",
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelLarge,
                                                 )
                                             }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-                                        contentPadding = PaddingValues(0.dp),
-                                        shape = RoundedCornerShape(50),
-                                        modifier = Modifier.shadow(8.dp, RoundedCornerShape(50), spotColor = Color(0xFF22C55E)),
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .background(
-                                                    Brush.horizontalGradient(
-                                                        listOf(Color(0xFF15803D), Color(0xFF166534)), // v1.2.14 E片：白字压绿渐变左端只有 2.28:1，改 #15803D（5.02:1）/#166534（7.13:1）
-                                                    ),
-                                                )
-                                                .padding(horizontal = 26.dp, vertical = 12.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                "看看同名剧，换源",
-                                                color = Color.White,
-                                                style = MaterialTheme.typography.labelLarge,
-                                            )
                                         }
                                     }
                                     Spacer(Modifier.height(8.dp))
@@ -1878,7 +1892,7 @@ fun DetailScreen(
                     // v1.1.20：搜完为空时不再整区隐藏，留一行“其他源暂无同名剧”。
                     // v1.5.4：NEON GLASS 2.0——同名剧区并为一张悬浮玻璃卡（标题＋加载行/
                     // 空态/LazyRow 同卡，12dp 侧边距、卡内 12dp 边距）。
-                    if (sameTitleGroups.isNotEmpty() || sameTitleSearching || sameTitleDone) {
+                    if (sameTitleSectionEnabled && (sameTitleGroups.isNotEmpty() || sameTitleSearching || sameTitleDone)) {
                         item {
                             Column(
                                 modifier = Modifier

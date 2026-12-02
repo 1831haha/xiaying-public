@@ -53,6 +53,8 @@ object SettingsLayoutStore {
     const val ITEM_ANIME4K = "anime4k"
     /** v1.4.6 A1.1：首屏分段诊断开关（默认关，仅新播放会话生效）。 */
     const val ITEM_FIRST_SCREEN_TRACE = "first_screen_trace"
+    /** v1.5.10：详情页同名剧区开关（默认开）。 */
+    const val ITEM_SAME_TITLE = "same_title"
 
     /** v1.2.16：数据组 12 项（默认全在 main:data，顺序同设置页原顺序）。 */
     const val ITEM_DATA_SUB_REFRESH = "data_sub_refresh"
@@ -71,7 +73,7 @@ object SettingsLayoutStore {
     val ALL_ITEMS = listOf(
         ITEM_ENGINE, ITEM_AUTOPLAY, ITEM_ADFILTER, ITEM_PY_LOCAL_PROXY, ITEM_MAX_PARALLEL, ITEM_GRAVITY,
         ITEM_TMDB_KEY, ITEM_DEF_ORIENTATION, ITEM_TRANSITION, ITEM_AUDIO_LANG, ITEM_SUB_LANG,
-        ITEM_ANIME4K, ITEM_FIRST_SCREEN_TRACE,
+        ITEM_ANIME4K, ITEM_FIRST_SCREEN_TRACE, ITEM_SAME_TITLE,
         ITEM_DATA_SUB_REFRESH, ITEM_DATA_FOLLOW_REMIND, ITEM_DATA_WEBDAV, ITEM_DATA_AI,
         ITEM_DATA_AI_CHAT, ITEM_DATA_BACKUP, ITEM_DATA_CLEAR_CACHE, ITEM_DATA_VIDEO_CAP,
         ITEM_DATA_VIDEO_AGE, ITEM_DATA_MAGNET_CACHE, ITEM_DATA_MAGNET_ENGINE,
@@ -97,7 +99,7 @@ object SettingsLayoutStore {
         PAGE_PLAYBACK to listOf(
             ITEM_ENGINE, ITEM_AUTOPLAY, ITEM_ADFILTER, ITEM_PY_LOCAL_PROXY, ITEM_MAX_PARALLEL, ITEM_TMDB_KEY,
             ITEM_DEF_ORIENTATION, ITEM_TRANSITION, ITEM_AUDIO_LANG, ITEM_SUB_LANG, ITEM_ANIME4K,
-            ITEM_FIRST_SCREEN_TRACE,
+            ITEM_FIRST_SCREEN_TRACE, ITEM_SAME_TITLE,
         ),
         // v1.2.19：数据页默认空着（数据行默认全在主页面数据组里，用户长按拖进来收纳）。
         PAGE_DATA to emptyList(),

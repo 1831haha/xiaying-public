@@ -327,8 +327,9 @@ globalThis.__drpySearch = async function (wd, pg) {
 globalThis.__drpyPlay = async function (flag, id) {
     try {
         var def = __weboxNeedDef();
-        /* WorkBuddy P2-1：先按 组名|eid 查（flag 即 vod_play_from 的组名），再回退裸 eid。 */
-        var ep = __weboxEpisodeCache[String(flag) + '|' + String(id)] || __weboxEpisodeCache[String(id)] || null;
+        /* v1.5.10（TA P3-1）：只按 组名|eid 查。1.5.9 留的裸 eid 回退是死代码——
+           缓存键一律含 |，裸 eid 永远查不中；查不到时 groupId='main'/contentId=id 兜底。 */
+        var ep = __weboxEpisodeCache[String(flag) + '|' + String(id)] || null;
         var contentId = ep ? ep.contentId : String(id);
         var groupId = ep ? ep.groupId : 'main';
         var r = await def.play(__weboxMakeCtx(), {

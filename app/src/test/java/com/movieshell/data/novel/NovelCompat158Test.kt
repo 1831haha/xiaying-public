@@ -163,6 +163,22 @@ class NovelCompat158Test {
         )
     }
 
+    @Test fun singleLineAtJsOrFallbackKeepsAlternates() {
+        // TA P2-1（1.5.10）：单行 `A@js:code||B` 的备选仍要先切（v1.2.24 语义）——
+        // 第一条取空时回退第二条。1.5.9 的停切会把 `||B` 吞进 JS，`$.name` 在 JS 里
+        // 是非法引用，整条失败。注：searchItem 无 id 字段，用空 id 条目。
+        val item = LegadoJsEngine.parseJson("""{"id":"","name":"辰东"}""")!!
+        assertEquals(
+            "辰东",
+            LegadoJsEngine.evalJsonField(item, "\$.id@js:''||\$.name", ctx(), state()),
+        )
+        // 对照：多行链里 @js: 代码的裸 `||` 仍不切（1.5.9 TA P3-4 的修复目标不能丢）。
+        assertEquals(
+            "50765373||x",
+            LegadoJsEngine.evalJsonField(searchItem(), "\$.bid@js:\nvar s = result\ns + '||' + 'x'", ctx(), state()),
+        )
+    }
+
     @Test fun leadingJsBlockMultilineStillWorks() {
         // 行首 <js> 块内换行：旧行为（result=条目 JSON 文本）不能丢。
         val rule = "<js>\nvar o = JSON.parse(result);\no.title + '|' + o.author\n</js>"
@@ -479,6 +495,15 @@ class NovelCompat158Test {
         val d = NovelSourceEngine.bookDetail(source, qqBook())
         assertEquals("", d.name)
         assertEquals("", d.kind)
+    }
+
+    @Test fun detailCoverSingleBraceJsonRule() = kotlinx.coroutines.runBlocking {
+        // TA P2-2（1.5.10）：单花括号 `{$.picurl}` 形封面规则须走 JSON 分支——1.5.9 收紧
+        // 后它不以 `$.` 开头、无 `{{`，被误判回 HTML 路径取空。未修时 cover 为空。
+        server.enqueue(json(introFixture))
+        val source = qqBrowserSource().copy(ruleBookCover = "{$.picurl}")
+        val d = NovelSourceEngine.bookDetail(source, qqBook())
+        assertTrue("封面应为 picurl，实际：${d.cover}", d.cover.startsWith("https://qbnovel.qq.com/static/"))
     }
 
     @Test fun chaptersJsonTocPagination() = kotlinx.coroutines.runBlocking {

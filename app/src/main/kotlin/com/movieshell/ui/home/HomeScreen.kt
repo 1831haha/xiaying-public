@@ -79,6 +79,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,11 +90,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,6 +106,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
@@ -168,6 +173,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -2026,9 +2033,45 @@ fun HomeScreen(
                 // 差一线的位置（内容高度开着弹窗时会变：订阅解析行、类型筛选行），此时快速上滑
                 // 会被弹窗拿去补完最后那一线，列表分不到手势、看着就是"偶尔拉不动"。去掉半开档位
                 // 后上滑手势永远进列表。只改换源弹窗这一处。
+                // v1.5.10：下拉收起太灵敏——M3 的甩动关闭只看速度（>125dp/s 即关，不论拉多短），
+                // 轻划一下就收。confirmValueChange 里按松手时的拖动距离放行：拉过 200dp 才许关，
+                // 短划弹回。点外面/按返回/点「关闭」走 onDismissRequest，不经过 confirmValueChange，
+                // 不受影响（已对 material3 1.3.0 字节码核实：Scrim 点按与返回回调都直接调
+                // onDismissRequest；Hidden 锚点在 fullHeight，Expanded 锚点在 max(0, fullHeight −
+                // sheetHeight），所以静止位置不是 0，必须实测记下，不能写死）。
+                val sheetDismissThresholdPx = with(LocalDensity.current) { 200.dp.toPx() }
+                var sheetRestOffsetPx by remember { mutableFloatStateOf(Float.NaN) }
+                val sheetStateHolder = remember { mutableStateOf<SheetState?>(null) }
+                val sheetState = rememberModalBottomSheetState(
+                    skipPartiallyExpanded = true,
+                    confirmValueChange = { target ->
+                        if (target != SheetValue.Hidden) {
+                            true
+                        } else {
+                            val offset = runCatching { sheetStateHolder.value?.requireOffset() }.getOrNull()
+                            val rest = sheetRestOffsetPx
+                            // 静止位置还没记下时先放行，绝不卡住关闭。
+                            if (offset == null || rest.isNaN()) true
+                            else offset - rest >= sheetDismissThresholdPx
+                        }
+                    },
+                )
+                LaunchedEffect(sheetState) {
+                    sheetStateHolder.value = sheetState
+                    // 兜底：进场动画落定后记一次静止位置。
+                    delay(450)
+                    sheetRestOffsetPx = runCatching { sheetState.requireOffset() }.getOrNull() ?: Float.NaN
+                }
+                LaunchedEffect(sheetState) {
+                    // 主路：offset 连续 300ms 不变即视为静止（打开落定、短划弹回、内容变高后都自动重记）。
+                    // 拖动时 offset 一直变，debounce 不触发，不会把拖动中的位置记成静止位置。
+                    snapshotFlow { runCatching { sheetState.requireOffset() }.getOrNull() }
+                        .debounce(300)
+                        .collect { offset -> if (offset != null) sheetRestOffsetPx = offset }
+                }
                 ModalBottomSheet(
                     onDismissRequest = { showSourceSheet = false },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    sheetState = sheetState,
                     shape = RoundedCornerShape(
                         topStart = V5.CornerMd,
                         topEnd = V5.CornerMd,
