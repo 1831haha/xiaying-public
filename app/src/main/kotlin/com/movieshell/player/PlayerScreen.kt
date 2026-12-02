@@ -2561,7 +2561,9 @@ fun PlayerScreen(
                                 } else {
                                     lastTapUpTime = now
                                     pendingTapJob?.cancel()
-                                    pendingTapJob = launch {
+                                    // v1.5.11 fix2：awaitEachGesture 是受限作用域，
+                                    // 裸 launch/delay 编不过，改走外层 scope。
+                                    pendingTapJob = scope.launch {
                                         delay(PlayerGestureMath.DOUBLE_TAP_TIMEOUT_MS)
                                         if (!swipeNextOverlayClaimed && !uiVm.locked) {
                                             uiVm.controlsVisible = !uiVm.controlsVisible
