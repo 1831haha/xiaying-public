@@ -180,7 +180,7 @@ object BookRuleEngine {
         ua: String? = null,
         options: FetchOptions = FetchOptions(),
     ): PageResult? =
-        fetchSearchPageOutcome(request, ua, options).page
+        fetchSearchPageOutcome(request, ua, options = options).page
 
     /** 288：带选项后缀的通用抓取——POST 走表单体，GET/无后缀走原 fetchPageOutcome。 */
     suspend fun fetchPageWithOptions(
@@ -198,7 +198,8 @@ object BookRuleEngine {
         options: FetchOptions = FetchOptions(),
     ): FetchOutcome {
         val req = parseUrlOptions(urlWithOptions)
-        if (req.method == "POST" && req.body != null) return fetchSearchPageOutcome(req, ua, options)
+        // v1.5.8 fix1（TA P2-3）：POST 分支原来丢 referer——需要 Referer 的 POST 章节源必然失败。
+        if (req.method == "POST" && req.body != null) return fetchSearchPageOutcome(req, ua, referer, options)
         return fetchPageOutcome(req.url, ua, referer, options)
     }
 
@@ -210,6 +211,8 @@ object BookRuleEngine {
     suspend fun fetchSearchPageOutcome(
         request: SearchRequest,
         ua: String? = null,
+        // v1.5.8 fix1（TA P2-3）：POST 链路透传 referer（原先无此形参，POST 章节丢 Referer）。
+        referer: String? = null,
         options: FetchOptions = FetchOptions(),
     ): FetchOutcome = withContext(Dispatchers.IO) {
         // v1.4.27（取消修法②）：同 fetchPageOutcome，已取消进来就抛。
@@ -222,13 +225,17 @@ object BookRuleEngine {
                 .header("User-Agent", ua ?: DEFAULT_UA_CHROME120)
                 .header("Accept-Language", "zh-CN,zh;q=0.9")
                 .applyBrowserHeaders()
+                .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
             options.headers.forEach { (k, v) -> builder.header(k, v) }
             request.headers.forEach { (k, v) -> builder.header(k, v) }
             if (request.method == "POST" && request.body != null) {
                 val charset = runCatching { Charset.forName(request.charsetName) }
                     .getOrDefault(Charsets.UTF_8)
-                val mediaType = "application/x-www-form-urlencoded".toMediaType()
-                builder.post(request.body.toByteArray(charset).toRequestBody(mediaType))
+                // v1.5.8：JSON 体按 JSON 发（ads-read 这类接口的 body 是 JSON 对象；
+                // 表单体永不以 `{` 开头，启发式安全；其余一律维持 form-urlencoded）。
+                val mediaType = if (request.body.trimStart().startsWith("{")) "application/json"
+                else "application/x-www-form-urlencoded"
+                builder.post(request.body.toByteArray(charset).toRequestBody(mediaType.toMediaType()))
             }
             clientFor(options.timeoutMs).newCall(builder.build()).awaitResponse().use { resp ->
                 if (resp.code == 403 || resp.code == 429) SourceThrottle.penalize(host)
@@ -241,7 +248,9 @@ object BookRuleEngine {
             // v1.4.27（取消修法②）：同 fetchPageOutcome，取消原样抛出。
             if (it is CancellationException) throw it
             LogBus.w(TAG, "搜索抓取失败 ${request.url} ${it.javaClass.simpleName}: ${it.message}")
-        }.getOrNull() ?: FetchOutcome(null, null)
+            // v1.5.8 fix1（TA P2-3）：原先 getOrNull() ?: FetchOutcome(null, null) 把异常丢了，
+            // POST 章节的超时/DNS 全归 UNKNOWN；现与 fetchPageOutcome 同款，把 error 带回去。
+        }.getOrElse { FetchOutcome(null, null, it) }
     }
 
     /** 在 root 下按规则提字段。返回空字符串表示没提出来。 */

@@ -104,6 +104,21 @@ object NovelSourceEngine {
         runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
 
     /**
+     * v1.5.8 fix1（TA P2-2）：目录首抓的 Referer 只在同 host 时带，且只带 origin+path
+     * （详情地址可能带查询串，不泄给第三方域；跨 host 时不带，防盗链/CDN 不会因意外
+     * Referer 403，也避免隐私泄漏）。tocUrl 可能带 `,{...}` 选项后缀，先剥掉再比 host。
+     */
+    private fun tocReferer(tocUrl: String, detailUrl: String): String? {
+        if (hostOf(detailUrl).isBlank()) return null
+        if (hostOf(tocUrl.substringBefore(",{")) != hostOf(detailUrl)) return null
+        return runCatching {
+            val u = java.net.URL(detailUrl)
+            val port = if (u.port != -1) ":${u.port}" else ""
+            "${u.protocol}://${u.host}$port${u.path}"
+        }.getOrNull()
+    }
+
+    /**
      * v1.1.12：最近一次搜书失败的书源名（内存态，不落盘；影视侧 SiteRepository
      * 的 failedSearchLabel 同款口径）。语义是最近一次：每次搜书入口先清、
      * 本次失败再记；取消不记。空结果且无失败 = 源确实没数据；空结果且有
@@ -809,12 +824,22 @@ object NovelSourceEngine {
                 // 本身可能就是 POST 式 URL，旧 getHtml 只发 GET 会直接失败。
                 // 落地 URL 用返回的 page.url（已剥掉选项后缀），相对链接才补得对。
                 val detailPage = BookRuleEngine.fetchPageWithOptions(detailUrl, options = fetchOptions(source)) ?: return emptyList()
-                val resolved = BookRuleEngine.extract(
-                    BookRuleEngine.parseDoc(detailPage.body, detailPage.url),
-                    detailPage.url,
-                    source.ruleBookTocUrl,
-                )
-                if (resolved.isNotBlank()) tocUrl = resolved
+                // v1.5.8：详情体是 JSON 且 tocUrl 规则 JSON 形时，在 init 重定向后的根上求值。
+                val detailJson = LegadoJsEngine.parseJson(detailPage.body)
+                val resolved = if (detailJson != null && isJsonDetailRule(source.ruleBookTocUrl)) {
+                    val jsCtx = LegadoJsEngine.JsCtx(source = source.toJsRuleSource(), baseUrl = detailPage.url, bookName = book.title, bookUrl = book.remoteId, bookAuthor = book.author.orEmpty())
+                    val jsState = LegadoJsEngine.JsState(source.key)
+                    LegadoJsEngine.evalJsonField(applyBookInit(detailJson, source), source.ruleBookTocUrl, jsCtx, jsState)
+                } else {
+                    BookRuleEngine.extract(
+                        BookRuleEngine.parseDoc(detailPage.body, detailPage.url),
+                        detailPage.url,
+                        source.ruleBookTocUrl,
+                    )
+                }
+                // v1.5.8 fix1（TA P1-2）：JSON 分支的相对 tocUrl 按详情页补全（HTML 分支
+                // 靠 extract 内部补全，JSON 分支原先没有）。
+                if (resolved.isNotBlank()) tocUrl = absUrl(detailPage.url, resolved)
             }
             // v1.2.25：目录兜底——解析出 0 章时，跟详情页/目录页上的“目录”链接再解析一次
             // （黑岩详情页改版：目录不在详情页，规则 tocUrl 的“开始阅读”也没了；通用结构，不写站名）。
@@ -853,7 +878,20 @@ object NovelSourceEngine {
                     .filterNot { NovelStore.isNavChapterTitle(it.title) }
                     .mapIndexed { i, m -> m.copy(index = i) }) to usedFallback
             }
-            val tocPage = BookRuleEngine.fetchPageWithOptions(tocUrl, options = fetchOptions(source)) ?: return emptyList()
+            // v1.5.8：目录首抓带 Referer=详情页（浏览器式行为；all-chapter 这类接口无 Referer 直接回 incorrect referer）。
+            // v1.5.8 fix1（TA P2-2）：只同 host 时带，且只带 origin+path（见 tocReferer）。
+            val tocPage = BookRuleEngine.fetchPageWithOptions(tocUrl, referer = tocReferer(tocUrl, detailUrl), options = fetchOptions(source)) ?: return emptyList()
+            // v1.5.8：目录体是 JSON 且列表规则 JSON 形时走 JSON 分支（HTML 路径对 JSON 体提不出东西）。
+            // v1.5.8 fix1（TA P2-1）：门控复用 isJsonListRule——裸 <js> 或 <js> 后接 CSS 的老源
+            // （JS 把 JSON 渲染成 HTML 再走 CSS）不再被误判进 JSON 分支，落回 HTML 路径。
+            val tocListRule = source.ruleTocList.trim()
+            if (LegadoJsEngine.parseJson(tocPage.body) != null && isJsonListRule(tocListRule)) {
+                val jsCtx = LegadoJsEngine.JsCtx(source = source.toJsRuleSource(), baseUrl = tocPage.url, bookName = book.title, bookUrl = book.remoteId, bookAuthor = book.author.orEmpty())
+                val jsState = LegadoJsEngine.JsState(source.key)
+                return collectJsonToc(tocPage.body, tocPage.url, source, jsCtx, jsState)
+                    .filterNot { NovelStore.isNavChapterTitle(it.title) }
+                    .mapIndexed { i, m -> m.copy(index = i) }
+            }
             // 目录页可能是详情页（规则里 toc 列表直接在详情页上）
             var (result, usedFallback) = parseTocPage(tocPage.body, tocPage.url)
             // v1.4.27 P0.3：最后一张被采用的目录页（分页从它往后跟）
@@ -960,20 +998,41 @@ object NovelSourceEngine {
                     BookRuleEngine.fetchPageWithOptions(detailUrl, ua, options = fetchOptions(source))
                 }
                 val doc = BookRuleEngine.parseDoc(checked.body, checked.url)
-                val resolved = LegadoJsEngine.evalTextRule(doc, checked.url, source.ruleBookTocUrl, ctx, state)
-                if (resolved.isNotBlank()) tocUrl = resolved
+                // v1.5.8：详情体是 JSON 且 tocUrl 规则 JSON 形时，在 init 重定向后的根上求值
+                // （evalTextRule 的纯模板短路不认 `{$.`，`{{$.resourceID}}` 这类模板走它会取空）。
+                val detailJson = LegadoJsEngine.parseJson(checked.body)
+                val resolved = if (detailJson != null && isJsonDetailRule(source.ruleBookTocUrl)) {
+                    LegadoJsEngine.evalJsonField(applyBookInit(detailJson, source), source.ruleBookTocUrl, ctx.copy(baseUrl = checked.url), state)
+                } else {
+                    LegadoJsEngine.evalTextRule(doc, checked.url, source.ruleBookTocUrl, ctx, state)
+                }
+                // v1.5.8 fix1（TA P1-2）：同非 JS 路径，JSON 分支的相对 tocUrl 按详情页补全。
+                if (resolved.isNotBlank()) tocUrl = absUrl(checked.url, resolved)
             }
             // 288：首抓、握手重抓、分页抓一律走 fetchPageWithOptions，
             // tocUrl / nextTocUrl 带 POST 后缀时才发得出表单；无后缀时与原 GET 等价。
             // v0.230.0：首抓失败不直接判空——站慢/抖动时给一次重试机会，仍失败记一行诊断（上次日志缺这行，分不清是没抓到还是规则没命中）。
-            val firstPage = BookRuleEngine.fetchPageWithOptions(tocUrl, ua, options = fetchOptions(source))
-                ?: BookRuleEngine.fetchPageWithOptions(tocUrl, ua, options = fetchOptions(source))
+            // v1.5.8：目录首抓带 Referer=详情页（见非 JS 路径同款注释）。
+            // v1.5.8 fix1（TA P2-2）：只同 host 时带，且只带 origin+path（见 tocReferer）。
+            val firstPage = BookRuleEngine.fetchPageWithOptions(tocUrl, ua, referer = tocReferer(tocUrl, detailUrl), options = fetchOptions(source))
+                ?: BookRuleEngine.fetchPageWithOptions(tocUrl, ua, referer = tocReferer(tocUrl, detailUrl), options = fetchOptions(source))
                 ?: run { LogBus.d(TAG, "目录首抓失败 ${source.name} $tocUrl"); return@withContext emptyList() }
             val firstLen = firstPage.body.length
             var curPage = LegadoJsEngine.runLoginCheck(source.toJsRuleSource(), firstPage, ctx, state) {
-                BookRuleEngine.fetchPageWithOptions(tocUrl, ua, options = fetchOptions(source))
+                // v1.5.8 fix1：握手重抓同款 Referer（WorkBuddy P2-1 指出原先没带；同 URL 同 host 口径）。
+                BookRuleEngine.fetchPageWithOptions(tocUrl, ua, referer = tocReferer(tocUrl, detailUrl), options = fetchOptions(source))
             }
             val checkedLen = curPage.body.length
+            // v1.5.8：目录体是 JSON 且列表规则 JSON 形时走 JSON 分支（HTML 兜底对 JSON 体无意义，直接返回）。
+            // v1.5.8 fix1（TA P2-1）：门控复用 isJsonListRule，裸 <js> 或 <js> 后接 CSS 的老源落回 HTML 路径。
+            val tocListRule = source.ruleTocList.trim()
+            if (LegadoJsEngine.parseJson(curPage.body) != null && isJsonListRule(tocListRule)) {
+                val jsonRows = collectJsonToc(curPage.body, curPage.url, source, ctx, state)
+                val result = jsonRows.filterNot { NovelStore.isNavChapterTitle(it.title) }
+                    .mapIndexed { i, m -> m.copy(index = i) }
+                LogBus.d(TAG, "目录诊断 ${source.name} 详情长=$firstLen 握手后长=$checkedLen 解析出 ${result.size} 章")
+                return@withContext result
+            }
             val all = mutableListOf<ChapterMeta>()
             fun collect(html: String, pageUrl: String, listRule: String = source.ruleTocList) {
                 val pageCtx = ctx.copy(baseUrl = pageUrl)
@@ -1114,6 +1173,19 @@ object NovelSourceEngine {
             return if (source.ruleContentReplace.isBlank()) text
             else BookRuleEngine.applyReplaceRegex(text, source.ruleContentReplace)
         }
+        // v1.5.8：JSON 模板正文规则（`<p>{{$.data.Content[0].Content}}</p>`）——体是 JSON 时
+        // 直接对 JSON 根求值；模板取空是权威空，不回退 readabilityText（见上条注释）。
+        if (isJsonTemplateRule(source.ruleContent)) {
+            LegadoJsEngine.parseJson(html)?.let { root ->
+                val jsCtx = LegadoJsEngine.JsCtx(source = source.toJsRuleSource(), baseUrl = pageUrl)
+                val jsState = LegadoJsEngine.JsState(source.key)
+                val v = LegadoJsEngine.evalJsonField(root, source.ruleContent, jsCtx, jsState)
+                if (v.isBlank()) return ""
+                val text = if (v.contains('<')) BookRuleEngine.extractHtmlText(v, pageUrl) else v
+                return if (source.ruleContentReplace.isBlank()) text
+                else BookRuleEngine.applyReplaceRegex(text, source.ruleContentReplace)
+            }
+        }
         val doc = BookRuleEngine.parseDoc(html, pageUrl)
         val raw = if (source.ruleContent.isBlank()) "" else BookRuleEngine.extractContent(doc, source.ruleContent)
         val out = if (source.ruleContentReplace.isBlank()) raw
@@ -1141,7 +1213,8 @@ object NovelSourceEngine {
             var last: BookRuleEngine.FetchOutcome? = null
             val fetch: suspend () -> BookRuleEngine.FetchOutcome = {
                 fetchCount++
-                withSearchThrottle { BookRuleEngine.fetchPageOutcome(chapter.url, ua, referer, options = fetchOptions(source)) }.also {
+                // v1.5.8：章节地址可能带 POST 后缀（ads-read 模板），走 fetchPageWithOptionsOutcome 才发得出 POST。
+                withSearchThrottle { BookRuleEngine.fetchPageWithOptionsOutcome(chapter.url, ua, referer, options = fetchOptions(source)) }.also {
                     last = it
                     // v0.250.0：异常已包成数据返回，取消语义不能跟着丢——任务已取消时
                     // 直接抛，不让取消的请求被分类成超时、也不让它继续走验证。
@@ -1178,12 +1251,13 @@ object NovelSourceEngine {
                 chapterTitle = chapter.title,
                 chapterUrl = chapter.url,
             )
-            val firstOutcome = withSearchThrottle { BookRuleEngine.fetchPageOutcome(chapter.url, ua, referer, options = fetchOptions(source)) }
+            // v1.5.8：章节地址可能带 POST 后缀（ads-read 模板），走 fetchPageWithOptionsOutcome 才发得出 POST。
+            val firstOutcome = withSearchThrottle { BookRuleEngine.fetchPageWithOptionsOutcome(chapter.url, ua, referer, options = fetchOptions(source)) }
             // v0.250.0：同非 JS 路径——取消的任务直接抛，不进失败分类。
             coroutineContext.ensureActive()
             val first = firstOutcome.page ?: return@withContext ContentResult.Failed(classifyContentFailure(firstOutcome, 1))
             val checked = LegadoJsEngine.runLoginCheck(source.toJsRuleSource(), first, ctx, state) {
-                BookRuleEngine.fetchPage(chapter.url, ua, referer)
+                BookRuleEngine.fetchPageWithOptions(chapter.url, ua, referer, options = fetchOptions(source))
             }
             val sb = StringBuilder()
             var curBody = checked.body
@@ -1196,18 +1270,18 @@ object NovelSourceEngine {
                 val nexts = LegadoJsEngine.evalNextUrls(curBody, curUrl, source.ruleContentNext, pageCtx, state)
                 if (nexts.isEmpty()) break
                 if (nexts.size == 1) {
-                    val p = BookRuleEngine.fetchPage(nexts[0], ua, options = fetchOptions(source)) ?: break
+                    val p = BookRuleEngine.fetchPageWithOptions(nexts[0], ua, options = fetchOptions(source)) ?: break
                     val c = LegadoJsEngine.runLoginCheck(source.toJsRuleSource(), p, ctx, state) {
-                        BookRuleEngine.fetchPage(nexts[0], ua, options = fetchOptions(source))
+                        BookRuleEngine.fetchPageWithOptions(nexts[0], ua, options = fetchOptions(source))
                     }
                     curBody = c.body
                     curUrl = c.url
                     continue
                 }
                 for (u in nexts) {
-                    val p = BookRuleEngine.fetchPage(u, ua, options = fetchOptions(source)) ?: continue
+                    val p = BookRuleEngine.fetchPageWithOptions(u, ua, options = fetchOptions(source)) ?: continue
                     val c = LegadoJsEngine.runLoginCheck(source.toJsRuleSource(), p, ctx, state) {
-                        BookRuleEngine.fetchPage(u, ua, options = fetchOptions(source))
+                        BookRuleEngine.fetchPageWithOptions(u, ua, options = fetchOptions(source))
                     }
                     sb.append(evalChapterText(source, c.body, c.url, ctx, state))
                 }
@@ -1236,7 +1310,9 @@ object NovelSourceEngine {
             // v1.2.28：JSON 路径规则提空是权威空（对标阅读 AnalyzeRule 取不到
             // 即内容为空），不再回退 readabilityText——它对原始 JSON 文本提字
             // 会把 \r 转义以字面量漏上屏（黑岩 #破冰实证）。
-            val isJsonContentRule = LegadoJsEngine.splitJsonRule(source.ruleContent) != null
+            // v1.5.8：JSON 模板规则（`<p>{{$.data...}}</p>`）同样是权威空。
+            val isJsonContentRule = LegadoJsEngine.splitJsonRule(source.ruleContent) != null ||
+                (isJsonTemplateRule(source.ruleContent) && LegadoJsEngine.parseJson(checked.body) != null)
             val finalText =
                 if (outText.isBlank() && !isJsonContentRule) readabilityText(chapter.url, checked.body)
                 else outText
@@ -1351,6 +1427,15 @@ object NovelSourceEngine {
             if (value.isBlank()) return ""
             return if (value.contains('<')) BookRuleEngine.extractHtmlText(value, pageUrl) else value
         }
+        // v1.5.8：JSON 模板正文规则（`<p>{{$.data.Content[0].Content}}</p>`）——体是 JSON 时
+        // 直接对 JSON 根求值；取空是权威空（content() 的 isJsonContentRule 同款口径，不回退 readability）。
+        if (isJsonTemplateRule(source.ruleContent)) {
+            LegadoJsEngine.parseJson(html)?.let { root ->
+                val v = LegadoJsEngine.evalJsonField(root, source.ruleContent, ctx.copy(baseUrl = pageUrl), state)
+                if (v.isBlank()) return ""
+                return if (v.contains('<')) BookRuleEngine.extractHtmlText(v, pageUrl) else v
+            }
+        }
         val doc = BookRuleEngine.parseDoc(html, pageUrl)
         return BookRuleEngine.extractContent(doc, source.ruleContent)
     }
@@ -1377,6 +1462,13 @@ object NovelSourceEngine {
             val checked = LegadoJsEngine.runLoginCheck(source.toJsRuleSource(), page, ctx, state) {
                 BookRuleEngine.fetchPage(book.remoteId, uaOf(source), options = fetchOptions(source))
             }
+            // v1.5.8：详情体是 JSON 且封面规则 JSON 形时，在 init 重定向后的根上求封面。
+            val coverJson = LegadoJsEngine.parseJson(checked.body)
+            if (coverJson != null && isJsonDetailRule(source.ruleBookCover)) {
+                val root = applyBookInit(coverJson, source)
+                return@withContext LegadoJsEngine.evalJsonField(root, source.ruleBookCover, ctx.copy(baseUrl = checked.url), state)
+                    .ifBlank { null }
+            }
             val doc = BookRuleEngine.parseDoc(checked.body, checked.url)
             LegadoJsEngine.evalTextRule(doc, checked.url, source.ruleBookCover, ctx.copy(baseUrl = checked.url), state)
                 .ifBlank { null }
@@ -1385,6 +1477,87 @@ object NovelSourceEngine {
 
     // v1.1.6：BookDetailInfo 已移入 domain/model（NovelModels.kt）。
 
+    /**
+     * v1.5.8：详情 JSON 根重定向——ruleBookInfo.init（如 `$.data.bookInfo`）非空时，
+     * 在该路径指向的子对象上求值；路径取不到回原根（不丢字段）。
+     */
+    private fun applyBookInit(root: Any?, source: BookSource): Any? {
+        if (source.ruleBookInit.isBlank()) return root
+        return LegadoJsEngine.jsonPathQuery(root, source.ruleBookInit).firstOrNull() ?: root
+    }
+
+    /** v1.5.8：详情规则是否 JSON 形（`$.` 路径或 `{{}}` 模板）——体是 JSON 时才走 JSON 分支，CSS 规则源不受影响。 */
+    private fun isJsonDetailRule(rule: String): Boolean =
+        rule.contains("$.") || rule.contains("{{")
+
+    /**
+     * v1.5.8：JSON 详情体求值——体 parseJson 为空或规则全是 CSS 形时回 null
+     * （调用方走原有 HTML 路径）；否则 init 先重定向根，再逐字段走 evalJsonField
+     * （多行链与 `{{}}` 模板已在 1.5.8 第一步支持）。
+     */
+    private fun bookDetailFromJson(
+        body: String,
+        source: BookSource,
+        ctx: LegadoJsEngine.JsCtx,
+        state: LegadoJsEngine.JsState,
+    ): BookDetailInfo? {
+        val root0 = LegadoJsEngine.parseJson(body) ?: return null
+        val anyJsonRule = listOf(
+            source.ruleBookName, source.ruleBookAuthor, source.ruleBookIntro,
+            source.ruleBookCover, source.ruleBookKind,
+        ).any { isJsonDetailRule(it) }
+        if (!anyJsonRule) return null
+        val root = applyBookInit(root0, source)
+        // v1.5.8 fix1（TA P1-1）：JSON 详情的 intro/kind 规则常产 HTML 模板
+        // （如 QQ 的 <p>标签</p>{{'\n&lrm;'}}<p>简介</p>），详情页是纯 Text 原样上屏；
+        // 含 < 的值过 extractHtmlText 去标签、解实体；cover 是地址，不动。
+        fun ev(rule: String, stripHtml: Boolean = false) =
+            if (rule.isBlank()) "" else LegadoJsEngine.evalJsonField(root, rule, ctx, state)
+                .let { if (stripHtml && it.contains('<')) BookRuleEngine.extractHtmlText(it, ctx.baseUrl) else it }
+        return BookDetailInfo(
+            name = ev(source.ruleBookName),
+            author = ev(source.ruleBookAuthor),
+            intro = ev(source.ruleBookIntro, stripHtml = true),
+            cover = ev(source.ruleBookCover),
+            kind = ev(source.ruleBookKind, stripHtml = true),
+        )
+    }
+
+    /** v1.5.8：正文规则是否 JSON 模板形——`{{$.x}}` / `{{result}}` / `{{baseUrl...}}` / `{{java...}}`
+     * 这类模板只在 JSON 体上有意义；`{{title}}` / `{{book.name}}` 等固定名模板不在此列。 */
+    private fun isJsonTemplateRule(rule: String): Boolean =
+        rule.contains("{{$.") || rule.contains("{{result") || rule.contains("{{baseUrl") || rule.contains("{{java.")
+
+    /**
+     * v1.5.8：JSON 目录体求值——chapterList 取行数组，逐行求 chapterName/chapterUrl
+     * （chapterUrl 可能是 POST 模板，evalJsonField 直接求值；正文抓取时按后缀发 POST）。
+     * 返回未去重的行列表（调用方按原有口径过滤/重排下标）。
+     */
+    private fun collectJsonToc(
+        body: String,
+        pageUrl: String,
+        source: BookSource,
+        ctx: LegadoJsEngine.JsCtx,
+        state: LegadoJsEngine.JsState,
+    ): List<ChapterMeta> {
+        val pageCtx = ctx.copy(baseUrl = pageUrl)
+        val out = mutableListOf<ChapterMeta>()
+        LegadoJsEngine.evalJsonListRule(body, source.ruleTocList, pageCtx, state).forEach { row ->
+            val title = LegadoJsEngine.evalJsonField(row, source.ruleTocTitle.ifBlank { "@text" }, pageCtx, state)
+            // v1.5.8 fix1（TA P1-2）：相对地址按目录页补全（原先原样返回，相对地址进
+            // content() 会在 Request.Builder().url() 抛错、被吞成 UNKNOWN）；空串不补，
+            // 否则 absUrl 会把空串算成目录页本身。
+            val rawUrl = LegadoJsEngine.evalJsonField(row, source.ruleTocUrl.ifBlank { "@href" }, pageCtx, state)
+            val url = if (rawUrl.isBlank()) "" else absUrl(pageUrl, rawUrl)
+            if (title.isNotBlank() && url.isNotBlank()) {
+                val rawComment = LegadoJsEngine.evalJsonField(row, source.ruleTocCommentUrl, pageCtx, state)
+                val commentUrl = if (rawComment.isBlank()) "" else absUrl(pageUrl, rawComment)
+                out += ChapterMeta(index = out.size, title = title, url = url, commentUrl = commentUrl)
+            }
+        }
+        return out
+    }
+
     suspend fun bookDetail(source: BookSource, book: NovelSearchResult): BookDetailInfo {
         applySourceNetConfig(source)
         if (book.remoteId.isBlank()) return BookDetailInfo()
@@ -1392,6 +1565,16 @@ object NovelSourceEngine {
             runCatching {
                 if (!isJsSource(source)) {
                     val html = BookRuleEngine.getHtml(book.remoteId, options = fetchOptions(source)) ?: return@runCatching BookDetailInfo()
+                    val jsCtx = LegadoJsEngine.JsCtx(
+                        source = source.toJsRuleSource(),
+                        baseUrl = book.remoteId,
+                        bookName = book.title,
+                        bookUrl = book.remoteId,
+                        bookAuthor = book.author.orEmpty(),
+                    )
+                    val jsState = LegadoJsEngine.JsState(source.key)
+                    // v1.5.8：详情体是 JSON 且规则 JSON 形时走 JSON 分支（init 重定向在内）。
+                    bookDetailFromJson(html, source, jsCtx, jsState)?.let { return@runCatching it }
                     val doc = BookRuleEngine.parseDoc(html, book.remoteId)
                     fun ex(rule: String) =
                         if (rule.isBlank()) "" else BookRuleEngine.extract(doc, book.remoteId, rule)
@@ -1418,6 +1601,8 @@ object NovelSourceEngine {
                     }
                     val doc = BookRuleEngine.parseDoc(checked.body, checked.url)
                     val c2 = ctx.copy(baseUrl = checked.url)
+                    // v1.5.8：详情体是 JSON 且规则 JSON 形时走 JSON 分支（init 重定向在内）。
+                    bookDetailFromJson(checked.body, source, c2, state)?.let { return@runCatching it }
                     fun ev(rule: String) =
                         if (rule.isBlank()) "" else LegadoJsEngine.evalTextRule(doc, checked.url, rule, c2, state)
                     BookDetailInfo(

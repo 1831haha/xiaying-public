@@ -35,6 +35,9 @@ data class BookSource(
     // 之前 fromJson 根本没读它，详情页标签行无数据可画）。
     val ruleBookKind: String = "",
     val ruleBookTocUrl: String = "",
+    /** v1.5.8：详情 JSON 根重定向（阅读式 ruleBookInfo.init，如 `$.data.bookInfo`；
+     * 详情体是 JSON 且 init 非空时，name/author/intro/cover/kind/tocUrl 均在重定向后的根上求值）。 */
+    val ruleBookInit: String = "",
     val ruleTocList: String = "",
     val ruleTocTitle: String = "",
     val ruleTocUrl: String = "",
@@ -114,6 +117,7 @@ data class BookSource(
             put("coverUrl", ruleBookCover)
             put("kind", ruleBookKind)
             put("tocUrl", ruleBookTocUrl)
+            put("init", ruleBookInit)
         })
         put("ruleContent", JSONObject().apply {
             put("content", ruleContent)
@@ -211,6 +215,7 @@ data class BookSource(
                 ruleBookCover = rb?.optString("coverUrl").orEmpty(),
                 ruleBookKind = rb?.optString("kind").orEmpty(),
                 ruleBookTocUrl = rb?.optString("tocUrl").orEmpty(),
+                ruleBookInit = rb?.optString("init").orEmpty(),
                 ruleTocList = rt?.optString("chapterList").orEmpty(),
                 ruleTocTitle = rt?.optString("chapterName").orEmpty(),
                 ruleTocUrl = rt?.optString("chapterUrl").orEmpty(),
