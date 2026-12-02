@@ -233,8 +233,19 @@ object BookRuleEngine {
                     .getOrDefault(Charsets.UTF_8)
                 // v1.5.8：JSON 体按 JSON 发（ads-read 这类接口的 body 是 JSON 对象；
                 // 表单体永不以 `{` 开头，启发式安全；其余一律维持 form-urlencoded）。
-                val mediaType = if (request.body.trimStart().startsWith("{")) "application/json"
-                else "application/x-www-form-urlencoded"
+                // v1.5.9（TA P2-12）：JSON 数组体（`[...]`）同属 JSON；mediaType 拼上 charset，
+                // 否则服务器按默认 Latin-1 解码、中文关键词变乱码；JSON 体且无显式 Accept 头时
+                // 补 `Accept: application/json`（不少 JSON 接口按 Accept 决定回 JSON 还是 HTML）。
+                // 注：显式 Content-Type 头（options/request.headers）先于 post() 应用，
+                // OkHttp 的 BridgeInterceptor 只在无显式头时才用 body 的 mediaType，
+                // 所以显式头永远赢——本处拼 mediaType 不会覆盖用户显式指定的类型。
+                val isJsonBody = request.body.trimStart().let { it.startsWith("{") || it.startsWith("[") }
+                val mediaType = if (isJsonBody) "application/json; charset=${charset.name()}"
+                else "application/x-www-form-urlencoded; charset=${charset.name()}"
+                if (isJsonBody && options.headers.keys.none { it.equals("Accept", ignoreCase = true) }
+                    && request.headers.keys.none { it.equals("Accept", ignoreCase = true) }) {
+                    builder.header("Accept", "application/json")
+                }
                 builder.post(request.body.toByteArray(charset).toRequestBody(mediaType.toMediaType()))
             }
             clientFor(options.timeoutMs).newCall(builder.build()).awaitResponse().use { resp ->

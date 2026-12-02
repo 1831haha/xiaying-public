@@ -1048,10 +1048,15 @@ object LegadoJsEngine {
         state: JsState,
     ): String {
         if (rule.isBlank()) return ""
+        // v1.5.9（TA P2-10）：JsState 随源复用——JSON 求值后走 HTML 规则时
+        // java.getString('$.x') 会读到上一次 JSON 的字段；HTML 入口先清掉。
+        state.currentJson = null
         // v1.5.8：纯 `{{...}}` 模板规则（不含 `{$.`、不含 @ 链）：直接求值返回
         // （如目录 chapterUrl 的 `{{baseUrl.match(...)}}` 模板）。
+        // v1.5.9（TA P3-3）：`<js>` 段里的 `{{` 是 JS 代码花括号，不是模板块——
+        // 短路会把代码块边界算错，`<js>` 规则不走这条。
         val t0 = substituteTemplates(rule.trim(), ctx)
-        if (t0.contains("{{") && !t0.contains("{$.") && !t0.contains("@")) {
+        if (t0.contains("{{") && !t0.contains("{$.") && !t0.contains("@") && !t0.contains("<js>")) {
             val (sub, any, _) = evalCurlyBlocks(t0, root.outerHtml(), ctx, state, "")
             if (any && !sub.contains("{{")) return sub
         }
@@ -1085,6 +1090,8 @@ object LegadoJsEngine {
         ctx: JsCtx,
         state: JsState,
     ): List<Element> {
+        // v1.5.9（TA P2-10）：同 evalTextRule，HTML 列表入口先清 currentJson。
+        state.currentJson = null
         var h = html
         var r = substituteTemplates(rule.trim(), ctx)
         val (js, rest) = splitJsPrefix(r)
@@ -1297,6 +1304,13 @@ object LegadoJsEngine {
                 i++
                 continue
             }
+            // v1.5.9（TA P3-4）：`@js:` 代码到规则尾都是 JS，里面的 `||` 是 JS 逻辑或，
+            // 不是 `||` 备选分隔——顶层遇到 @js: 后余下整段不再切分（多行 @js: 代码里的
+            // 裸 `||` 原先会被误切）。`{{...}}` 块内（depth>0）与字符串内的 @js: 不触发。
+            if (!inSingle && !inDouble && depth == 0 && rule.startsWith("@js:", i)) {
+                i = rule.length
+                break
+            }
             val c = rule[i]
             when {
                 c == '\\' && (inSingle || inDouble) -> i += 2
@@ -1421,6 +1435,8 @@ object LegadoJsEngine {
      * 返回（替换后文本，是否求过任一块，任一 `{{$.path}}` 取值是否为空）。
      * 块内可含换行（`{{$.x\n##re##rp}}` 的 `\n` 当空白）。
      * 局限：块内 `}}` 会提前断块（与 searchUrl 的 jsTemplateBlocks 同款简化处理）。
+     * v1.5.9（TA P2-9）：`{{$.path}}` 先对 jsonRoot（多行链上一步产出的 JSON 根）
+     * 钻取，取不到再回原条目；单行调用方不传，jsonRoot 即 item，行为不变。
      */
     private fun evalCurlyBlocks(
         text: String,
@@ -1428,6 +1444,7 @@ object LegadoJsEngine {
         ctx: JsCtx,
         state: JsState,
         chainResult: String,
+        jsonRoot: Any? = item,
     ): Triple<String, Boolean, Boolean> {
         if (!text.contains("{{")) return Triple(text, false, false)
         val itemJson = when (item) {
@@ -1456,13 +1473,20 @@ object LegadoJsEngine {
                 inner == "result" -> sb.append(chainResult)
                 inner.startsWith("$.") -> {
                     val parts = inner.split("##")
+                    val path = parts[0].trim()
+                    // v1.5.9（TA P2-9）：先钻 jsonRoot，取不到再回原条目（单行时两者同一对象）。
+                    var lookupRoot: Any? = jsonRoot
+                    var found = jsonPathQuery(lookupRoot, path).firstOrNull()
+                    if (found == null && lookupRoot !== item) {
+                        lookupRoot = item
+                        found = jsonPathQuery(item, path).firstOrNull()
+                    }
                     // 数组值按元素拼行（正文 Content 是段落数组，`{{$.data.Content[0].Content}}`
                     // 应得段落文本而非 `["..."]` 字面量）；标量/对象走原有取值。
-                    val found = jsonPathQuery(item, parts[0].trim()).firstOrNull()
                     var v = when (found) {
                         is org.json.JSONArray -> (0 until found.length()).joinToString("\n") { toJsString(found.get(it)) }
                         is List<*> -> found.joinToString("\n") { toJsString(it) }
-                        else -> jsonPathString(item, parts[0].trim())
+                        else -> jsonPathString(lookupRoot, path)
                     }
                     if (parts.size > 1) {
                         val regex = parts[1]
@@ -1555,7 +1579,7 @@ object LegadoJsEngine {
             else -> item.toString()
         }
         state.currentJson = item
-        val lines = splitTopLevelLines(rule)
+        val lines = splitTopLevelLines(rule).toMutableList()
         var result = ""
         var started = false
         var jsonRoot: Any? = item
@@ -1564,7 +1588,9 @@ object LegadoJsEngine {
             if (value.isEmpty()) return
             result = if (result.isEmpty()) value else "$result\n$value"
             started = true
-            parseJson(value)?.let { jsonRoot = it }
+            // v1.5.9（TA P2-9）：贡献步产出非 JSON 时钻取根回退为原条目，
+            // 后续 `$.x` 不再钻上一步的旧 JSON。
+            jsonRoot = parseJson(value) ?: item
         }
         var li = 0
         while (li < lines.size) {
@@ -1584,7 +1610,19 @@ object LegadoJsEngine {
                     val out = runCatching { evalJs(code, ctx, state, result = resultForJs(), src = itemJson) }.getOrNull()
                     result = toJsString(out)
                     started = true
-                    parseJson(result)?.let { jsonRoot = it }
+                    // v1.5.9（TA P2-9）：同 contribute，产出非 JSON 时钻取根回退为原条目。
+                    jsonRoot = parseJson(result) ?: item
+                    // v1.5.9（TA P2-7）：`</js>` 之后的残余段（`</js>##…`、`</js>$.path`）
+                    // 原先直接丢弃——是下一步，插回队列继续走；其他残余（`</js>@tag.li`
+                    // 这类 CSS 片段）本链无法处理，仍丢弃。
+                    if (jsEnd >= 0) {
+                        val after = line.substring(jsEnd + 5).trim()
+                        if (after.isNotEmpty() && (after.startsWith("##") || after.startsWith("$.") ||
+                                after.startsWith("<js>") || after.startsWith("@js:") || after.startsWith("{{"))
+                        ) {
+                            lines.add(li, after)
+                        }
+                    }
                 }
                 line.startsWith("@js:") -> {
                     // @js: 吞掉本行余下代码与之后全部行（coverUrl 的多行函数体即此形）。
@@ -1596,10 +1634,17 @@ object LegadoJsEngine {
                 }
                 line.contains("@js:") -> {
                     // `$.path@js:代码`（代码可跨行）：先取值，再以 result 跑 JS，吞掉余下行。
+                    // v1.5.9（WorkBuddy P2-5）：路径段里 `##正则##替换` 原先被当路径取空——
+                    // 先按 ## 拆出路径与正则，取值后应用正则再跑 JS。
                     val atJs = line.indexOf("@js:")
-                    val path = line.substring(0, atJs).trim()
+                    val pathParts = line.substring(0, atJs).trim().split("##")
+                    val path = pathParts[0].trim()
                     val code = (listOf(line.substring(atJs + 4)) + lines.subList(li, lines.size)).joinToString("\n")
-                    val value = jsonPathString(jsonRoot, path)
+                    var value = jsonPathString(jsonRoot, path)
+                    if (value.isEmpty() && jsonRoot !== item) value = jsonPathString(item, path)
+                    val pathRegex = pathParts.getOrNull(1).orEmpty()
+                    val pathRepl = pathParts.getOrNull(2).orEmpty()
+                    if (pathRegex.isNotEmpty()) value = applyRegex(value, pathRegex, pathRepl)
                     val out = runCatching { evalJs(code, ctx, state, result = value, src = itemJson) }.getOrNull()
                     result = toJsString(out)
                     started = true
@@ -1617,7 +1662,8 @@ object LegadoJsEngine {
                             // 对上一步 JSON 产物钻取命中：替换累计值（`$.data` 后跟 `$.bookInfo` 即此形）。
                             result = drilled
                             started = true
-                            parseJson(drilled)?.let { jsonRoot = it }
+                            // v1.5.9（TA P2-9）：钻取产物非 JSON 时钻取根回退为原条目。
+                            jsonRoot = parseJson(drilled) ?: item
                             continue
                         }
                     }
@@ -1625,14 +1671,40 @@ object LegadoJsEngine {
                 }
                 else -> {
                     // 模板行：先求 {{}} 块；含 `{{result}}`（或 {{}} 内引用 result）时做变换，否则贡献新值。
-                    val (substituted, _, _) = evalCurlyBlocks(line, item, ctx, state, resultForJs())
-                    val refsResult = Regex("\\{\\{[^}]*\\bresult\\b[^}]*\\}\\}").containsMatchIn(line)
+                    // v1.5.9（TA P2-7）：模板行尾的 `##正则##替换`（如 `{{result}}##小说,`）
+                    // 是对整行结果的正则替换，不是字面量——先剥掉再求块，求完再应用。
+                    var templateLine = line
+                    var tailRegex = ""
+                    var tailRepl = ""
+                    val lastClose = line.lastIndexOf("}}")
+                    if (lastClose >= 0) {
+                        val tail = line.substring(lastClose + 2)
+                        if (tail.startsWith("##")) {
+                            val hp = tail.split("##")
+                            tailRegex = hp.getOrNull(1).orEmpty()
+                            tailRepl = hp.getOrNull(2).orEmpty()
+                            templateLine = line.substring(0, lastClose + 2)
+                        }
+                    }
+                    // v1.5.9（TA P2-6）：多行里 evalCurlyBlocks 的空标志原先被丢了——
+                    // 模板行里 `{{$.path}}` 取空时整条链回 ""（v1.4.26 语义），不产残串。
+                    // v1.5.9（TA P2-9）：`{{$.x}}` 模板行跟钻取根走，不再一律查原条目。
+                    val (substituted, _, rowEmpty) = evalCurlyBlocks(templateLine, item, ctx, state, resultForJs(), jsonRoot)
+                    if (rowEmpty) return ""
+                    var sub = substituted
+                    if (tailRegex.isNotEmpty()) sub = applyRegex(sub, tailRegex, tailRepl)
+                    // v1.5.9（TA P2-8）：`{{result}}` 判定收紧——块内 result 须是独立标识符，
+                    // `{{$.result}}`（字段名就叫 result）与 `{{result2}}` 不算变换步。
+                    val refsResult = Regex("\\{\\{[^}]*?(?<![\\w\$.])result(?![\\w\$])[^}]*\\}\\}").containsMatchIn(templateLine)
                     if (refsResult) {
-                        result = substituted
+                        // v1.5.9（TA P2-6）：{{result}} 引用的是累计值；链还没产出任何值时
+                        // 它没有所指，整条回 ""，不把条目 JSON 原样拼进 URL 出残串。
+                        if (!started) return ""
+                        result = sub
                         started = true
-                        parseJson(result)?.let { jsonRoot = it }
+                        jsonRoot = parseJson(result) ?: item
                     } else {
-                        contribute(substituted)
+                        contribute(sub)
                     }
                 }
             }
@@ -1693,7 +1765,12 @@ object LegadoJsEngine {
         if (raw.contains('\n')) return evalMultilineChain(item, raw, ctx, state)
         // v1.5.8：`{{...}}` 表达式块先求值（`{{$.x##re##rp}}` 含 ## 内嵌的走这里，
         // interpolateJsonPaths 不处理 ##，直接进 jsonPathString 会取空）。
-        val (curlied, curliedAny, curlyEmpty) = evalCurlyBlocks(raw, item, ctx, state, "")
+        // v1.5.9（TA P3-3）：`<js>` 整段 / `@js:` 段里的 `{{` 是 JS 代码花括号，
+        // 不是模板块——evalCurlyBlocks 的 `}}` 扫描会把代码块边界算错，先吃掉；
+        // 跳过 curly 步（`{$.x}` 内嵌仍由 interpolateJsonPaths 展开，见下）。
+        val skipCurly = raw.startsWith("<js>") || raw.contains("@js:")
+        val (curlied, curliedAny, curlyEmpty) = if (skipCurly) Triple(raw, false, false)
+        else evalCurlyBlocks(raw, item, ctx, state, "")
         // `{$.x}` / `{{$.x}}` 内嵌先替换（@js: 段里的 `{$.name}` 同样在这里展开，
         // 与之前在调用方替换的顺序一致：先内嵌，再拆 <js>/##/@js:）。
         val (r, interpEmpty) = interpolateJsonPaths(curlied, item, ctx, state)
@@ -1710,6 +1787,14 @@ object LegadoJsEngine {
             val s = toJsString(out)
             if (rest.isBlank()) return s
             if (rest.trimStart().startsWith("$.")) return jsonPathString(parseJson(s), rest.trim())
+            // v1.5.9（TA P2-7）：`</js>##正则##替换` 是对 <js> 结果的替换步——单行路径
+            // 原先直接丢掉（多行链里同款残余已在 evalMultilineChain 里接回队列）。
+            if (rest.trimStart().startsWith("##")) {
+                val hp = rest.trim().split("##")
+                val regex = hp.getOrNull(1).orEmpty()
+                val repl = hp.getOrNull(2).orEmpty()
+                if (regex.isNotEmpty()) return applyRegex(s, regex, repl)
+            }
             return s
         }
         val hashParts = r.split("##")
@@ -1728,7 +1813,12 @@ object LegadoJsEngine {
             value = jsonPathString(item, core.trim())
         } else if (interpolated && !anyEmpty && !core.contains("{$.") && !core.contains("<js>")
             && (singleJsonPlaceholderRegex.matches(raw.substringBefore("##").trim()) || isUrlLikeTemplate(core.trim())
-                || (curliedAny && core.trim().startsWith("<")))) {
+                || (curliedAny && core.trim().startsWith("<"))
+                // v1.5.9（TA P2-4）：单行 `{{}}` 文本模板（如 `{{$.userscore}}分`、
+                // `{{java.getString(...)?'已完结':'连载中'}}`）原先不认三种形、走到
+                // bareJsonKey 失败回 ""；以块开头的即是文本模板，直接回 core。
+                // `div.{{$.x}}` 这类 CSS 形规则（字面量开头）仍不进本分支。
+                || raw.trimStart().startsWith("{{"))) {
             // v1.4.26 修（智能体 + GPT 推前审稿）：字面量模板只认两种形——## 之前那段就是一个
             // {{$.x}} 占位，或插值后是 http(s)/相对地址的 URL 模板；任一内嵌字段取空时按旧语义
             // 回 ""（丢弃该条目，不返回带空参数的残 URL）；div.{{$.x}} 这类 CSS 形规则不进本分支。

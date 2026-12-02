@@ -1,6 +1,7 @@
 package com.movieshell.data.novel
 
 import com.movieshell.core.js.LegadoJsEngine
+import com.movieshell.core.net.SearchRequest
 import com.movieshell.domain.model.BookSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -396,5 +397,143 @@ class NovelCompat158Test {
         assertEquals("${base()}/c/1.html", chapters[0].url)
         assertEquals("第2章 归来", chapters[1].title)
         assertEquals("${base()}/c/2.html", chapters[1].url)
+    }
+
+    // ===== v1.5.9：1.5.8 审稿遗留（TA P2 4–12、WorkBuddy P2 2–5、fix1 复审 P3）=====
+
+    @Test fun singleLineCurlyTextTemplate() {
+        // TA P2-4：单行 `{{}}` 文本模板（`{{$.userscore}}分`、`{{java...?'已完结':'连载中'}}`）
+        // 原先不认三种字面量模板形、走到 bareJsonKey 失败回 ""。
+        assertEquals("9.5分", LegadoJsEngine.evalJsonField(bookInfo(), "{{$.userscore}}分", ctx(), state()))
+        assertEquals(
+            "连载中",
+            LegadoJsEngine.evalJsonField(bookInfo(), "{{java.getString('$.isfinish')=='true'?'已完结':'连载中'}}", ctx(), state()),
+        )
+    }
+
+    @Test fun multilineChainEmptyTemplateRowReturnsEmpty() {
+        // TA P2-6：多行链里模板行 `{{$.path}}` 取空时整条链回 ""（v1.4.26 语义），不产残串。
+        val item = LegadoJsEngine.parseJson("""{"data":{"bookInfo":{"author":"辰东"}}}""")!!
+        assertEquals("", LegadoJsEngine.evalJsonField(item, "\$.data\n{{$.bookInfo.missing}}", ctx(), state()))
+    }
+
+    @Test fun multilineChainResultFieldNotMistakenForResult() {
+        // TA P2-8：`{{$.result}}` 是字段名就叫 result，不是累计值引用——不能当变换步替换累计值。
+        // 旧正则 `\bresult\b` 会误判（`.` 与 `r` 之间有词边界），结果会被替换成只有 "R1"。
+        val item = LegadoJsEngine.parseJson("""{"x":{"result":"R1"},"result":"ROOT"}""")!!
+        assertEquals(
+            "{\"result\":\"R1\"}\nR1",
+            LegadoJsEngine.evalJsonField(item, "\$.x\n{{$.result}}", ctx(), state()),
+        )
+    }
+
+    @Test fun multilineChainResultRefBeforeStartReturnsEmpty() {
+        // TA P2-6：`{{result}}` 引用累计值；链还没产出任何值时它没有所指，整条回 ""，
+        // 不把条目 JSON 原样拼进 URL 出残串。对照：有累计值时 `{{result}}` 正常做变换。
+        assertEquals("", LegadoJsEngine.evalJsonField(searchItem(), "{{result}}\n\$.author", ctx(), state()))
+        assertEquals("辰东", LegadoJsEngine.evalJsonField(searchItem(), "\$.author\n{{result}}", ctx(), state()))
+    }
+
+    @Test fun jsBlockRemainderHashSegment() {
+        // TA P2-7：`</js>` 之后的 `##正则##替换` 是下一步（对 <js> 结果做替换），原先直接丢弃。
+        // 注：`##小说,` 的正则就是含逗号的 "小说,"（kind 规则同款写法，见 kindMultilineCurlyBlocks）。
+        assertEquals("abc", LegadoJsEngine.evalJsonField(searchItem(), "<js>\"abc小说,\"</js>##小说,", ctx(), state()))
+        // 多行链里同款：先钻取、再 <js>、再 ## 替换，三步都保留。
+        assertEquals("abc", LegadoJsEngine.evalJsonField(searchItem(), "\$.bid\n<js>\"abc小说,\"</js>##小说,", ctx(), state()))
+        // `</js>$.path` 同样是下一步（多行链里）：先取 <js> 结果，再钻取原条目字段，两步都保留。
+        assertEquals("x\n辰东", LegadoJsEngine.evalJsonField(searchItem(), "\$.bid\n<js>\"x\"</js>\$.author", ctx(), state()))
+    }
+
+    @Test fun multilineChainCurlyFollowsDrillRoot() {
+        // TA P2-9：模板行 `{{$.x}}` 跟钻取根走——上一步 `$.data` 产出的 JSON 根里
+        // bookInfo.author 是辰东，原条目里同名字段是 WRONG；跟错根就取错值。
+        val item = LegadoJsEngine.parseJson(
+            """{"data":{"bookInfo":{"author":"辰东"}},"bookInfo":{"author":"WRONG"}}""",
+        )!!
+        val v = LegadoJsEngine.evalJsonField(item, "\$.data\n{{$.bookInfo.author}}", ctx(), state())
+        assertTrue("应取钻取根里的辰东，实际：$v", v.contains("辰东"))
+        assertTrue("不应取原条目的 WRONG，实际：$v", !v.contains("WRONG"))
+    }
+
+    @Test fun textRuleClearsStaleCurrentJson() {
+        // TA P2-10：JsState 随源复用——先跑 JSON 求值（currentJson=搜索条目），再走 HTML 规则时
+        // java.getString('$.author') 不得读到上一次 JSON 的字段。
+        LegadoJsEngine.evalJsonField(searchItem(), "\$.author", ctx(), state())
+        val doc = org.jsoup.Jsoup.parse("<html><body></body></html>", "https://example.com/")
+        val v = LegadoJsEngine.evalTextRule(doc, "https://example.com/", "{{java.getString('$.author')}}", ctx(), state())
+        assertEquals("", v)
+    }
+
+    @Test fun bookDetailJsonBranchBlankNameFallsBack() = kotlinx.coroutines.runBlocking {
+        // TA P2-5：混合规则源（name 是 CSS、只有 kind/author 是 JSON）——JSON 分支 name 取空时
+        // 回 null 走原 HTML 路径，不让只有 kind 的详情一票接管。未修时 kind 会是 JSON 分支的“玄幻”。
+        server.enqueue(json(introFixture))
+        val source = qqBrowserSource().copy(
+            ruleSearchBookUrl = "\$.bid",
+            ruleBookName = "h1@text",
+            ruleBookAuthor = "\$.author",
+            ruleBookKind = "\$.subject",
+            ruleBookCover = "",
+            ruleBookIntro = "",
+        )
+        val d = NovelSourceEngine.bookDetail(source, qqBook())
+        assertEquals("", d.name)
+        assertEquals("", d.kind)
+    }
+
+    @Test fun chaptersJsonTocPagination() = kotlinx.coroutines.runBlocking {
+        // WorkBuddy P2-2：JSON 目录跟 ruleTocNext 分页。第一页 2 章 + next，第二页 2 章。
+        // 注：ruleTocNext 含 <js> 即判 JS 源，走 JS 路径的 JSON 分支；非 JS 路径接线同款保留。
+        // WorkBuddy P1-1 补强：第一页加导航行（serialName "目录"），第二页加同 URL 重复章
+        // （serialID 2 再出现一次），断言导航行被滤、重复章被去重、跨页 index 全表重排。
+        val tocPage1 = """{"ret":0,"rows":[{"serialID":1,"serialName":"第1章 永夜","serialUniqID":"1","isFree":true},{"serialID":2,"serialName":"第2章 归来","serialUniqID":"2","isFree":true},{"serialID":99,"serialName":"目录","serialUniqID":"99","isFree":true}],"next":"/toc2?bookId=1150765373"}"""
+        val tocPage2 = """{"ret":0,"rows":[{"serialID":3,"serialName":"第3章 旧事","serialUniqID":"3","isFree":true},{"serialID":4,"serialName":"第4章 风起","serialUniqID":"4","isFree":true},{"serialID":2,"serialName":"第2章 归来","serialUniqID":"2","isFree":true}]}"""
+        server.enqueue(json(introFixture))
+        server.enqueue(json(tocPage1))
+        server.enqueue(json(tocPage2))
+        val source = qqBrowserSource().copy(ruleTocNext = "<js>JSON.parse(result).next</js>")
+        val chapters = NovelSourceEngine.chapters(source, qqBook())
+        assertEquals(4, chapters.size)
+        assertEquals("第1章 永夜", chapters[0].title)
+        assertEquals("第4章 风起", chapters[3].title)
+        // P1-1：第二页行在各自 collect 里 index 从 0 重计，dedupToc 须全表重排为 0..3；
+        // 导航行“目录”与重复章均不在结果里（size 已断言 4）。
+        // 注：next 须带 bookId——ruleTocUrl 里 {{baseUrl.match(/bookId=(\d+)/)}} 按页取书号，
+        // 下一页地址不带 bookId 时重复章的求值 URL 与第一页对不上，去重测不出来（真站分页地址带 bookId）。
+        assertEquals(0, chapters[0].index)
+        assertEquals(1, chapters[1].index)
+        assertEquals(2, chapters[2].index)
+        assertEquals(3, chapters[3].index)
+        val detailReq = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertTrue(detailReq.path!!.contains("/intro-info"))
+        val toc1Req = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertTrue(toc1Req.path!!.contains("/all-chapter?bookId=1150765373"))
+        val toc2Req = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertEquals("/toc2?bookId=1150765373", toc2Req.path)
+    }
+
+    @Test fun searchPostArrayBodyCharsetAndAccept() = kotlinx.coroutines.runBlocking {
+        // TA P2-12：POST 数组体（`[...]`）同属 JSON；mediaType 拼 charset；无显式 Accept 时补 application/json。
+        server.enqueue(json("{}"))
+        val outcome = BookRuleEngine.fetchSearchPageOutcome(
+            SearchRequest(url = "${base()}/api", method = "POST", body = """[{"q":"夜无疆"}]""", charsetName = "UTF-8"),
+        )
+        assertTrue("POST 数组体应成功，实际：$outcome", outcome.page != null)
+        val req = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertEquals("POST", req.method)
+        assertTrue("数组体 Content-Type 应为 JSON，实际：${req.getHeader("Content-Type")}", req.getHeader("Content-Type")!!.startsWith("application/json"))
+        assertTrue("Content-Type 应拼 charset=UTF-8，实际：${req.getHeader("Content-Type")}", req.getHeader("Content-Type")!!.contains("charset=UTF-8"))
+        assertEquals("application/json", req.getHeader("Accept"))
+        val reqBody = req.body.readUtf8()
+        assertTrue("请求体应原样发送，实际：$reqBody", reqBody.contains("夜无疆"))
+        // 表单体对照：仍是 form-urlencoded，但同样拼 charset；Accept 不补 JSON。
+        server.enqueue(json("{}"))
+        BookRuleEngine.fetchSearchPageOutcome(
+            SearchRequest(url = "${base()}/api", method = "POST", body = "q=夜无疆", charsetName = "UTF-8"),
+        )
+        val formReq = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertTrue("表单体 Content-Type 应为 form，实际：${formReq.getHeader("Content-Type")}", formReq.getHeader("Content-Type")!!.startsWith("application/x-www-form-urlencoded"))
+        assertTrue("表单体 Content-Type 应拼 charset，实际：${formReq.getHeader("Content-Type")}", formReq.getHeader("Content-Type")!!.contains("charset=UTF-8"))
+        assertTrue("表单体 Accept 不应是 JSON，实际：${formReq.getHeader("Accept")}", formReq.getHeader("Accept") != "application/json")
     }
 }

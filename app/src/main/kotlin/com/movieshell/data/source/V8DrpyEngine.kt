@@ -112,6 +112,8 @@ class V8DrpyEngine(
 
     private val hostJs by lazy { assetText("jsbridge/host.js") }
     private val shimJs by lazy { assetText("drpy/shim.js") }
+    /** v1.5.9：WeBox 兼容适配器（drpy/webox.js），只在 WeBox 规则时加载。 */
+    private val weboxJs by lazy { assetText("drpy/webox.js") }
 
     companion object {
         private const val TAG = "V8Drpy"
@@ -235,13 +237,20 @@ class V8DrpyEngine(
         s.registerRpc("http") { payload -> rpcHttp(payload) }
         s.registerRpc("query") { payload -> rpcQuery(payload) }
         s.registerRpc("gunzip") { payload -> rpcGunzip(payload) }
+        s.registerRpc("store") { payload -> rpcStore(payload) }
         val portName = JsSession.newPortName()
-        val scripts = listOf(
+        // v1.5.9：规则文本含 WeBox.define( 即 WeBox 源，在 shim.js 之后、
+        // 规则之前多加载 webox.js 适配器（定义 WeBox.define/ctx 并覆盖
+        // __drpy* 入口）；drpy 规则不加载，行为不变。
+        val isWebox = rule.contains("WeBox.define(")
+        if (isWebox) LogBus.i(TAG, "WeBox 规则：加载 webox.js 适配器")
+        val scripts = mutableListOf(
             "globalThis.__PORT_NAME = ${JSONObject.quote(portName)};",
             hostJs,
             shimJs,
-            rule,
         )
+        if (isWebox) scripts.add(weboxJs)
+        scripts.add(rule)
         if (!s.bootstrap(portName, scripts)) {
             s.close()
             val reason = "V8 引擎引导失败: ${s.lastError}"
@@ -535,6 +544,26 @@ class V8DrpyEngine(
         }.onFailure {
             LogBus.w(TAG, "gunzip 失败: ${it.message}")
         }.getOrDefault("")
+    }
+
+    /**
+     * v1.5.9：WeBox ctx.store 持久化（kind='store'，webox.js 的 __weboxStore 调用）。
+     * 按源 id（ns）分桶：SharedPreferences "webox_store"，键 ns + ":" + key。
+     * get 缺失回 ""（源内按无会话处理，走 bootstrap 重建）；set 同步提交后回 "ok"。
+     * 只存会话类小文本（token/host/域名表），不存媒体内容；ns/key 为空直接回 ""。
+     */
+    private fun rpcStore(payload: JSONObject): String {
+        val ns = payload.optString("ns")
+        val key = payload.optString("key")
+        if (ns.isBlank() || key.isBlank()) return ""
+        val prefs = appContext.getSharedPreferences("webox_store", Context.MODE_PRIVATE)
+        val fullKey = "$ns:$key"
+        return if (payload.optString("op") == "set") {
+            prefs.edit().putString(fullKey, payload.optString("value")).commit()
+            "ok"
+        } else {
+            prefs.getString(fullKey, "") ?: ""
+        }
     }
 
     /**
