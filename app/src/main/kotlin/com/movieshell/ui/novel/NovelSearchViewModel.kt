@@ -9,6 +9,7 @@ import com.movieshell.domain.model.Novel
 import com.movieshell.data.novel.BookSourceManager
 import com.movieshell.domain.model.NovelSearchResult
 import com.movieshell.data.novel.NovelSearchPipeline
+import com.movieshell.data.novel.NovelSearchService
 import com.movieshell.data.novel.NovelSourceEngine
 import com.movieshell.data.novel.SearchRoundStats
 import com.movieshell.data.novel.PyBookSourceManager
@@ -369,6 +370,9 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 _loading.value = true
                 _searched.value = true
+                // v1.5.12：搜书进行中拉起前台服务（常驻通知 + 唤醒锁），息屏也跑完；
+                // 启动失败不抛，搜索本身继续跑（见 NovelSearchService.start）。
+                NovelSearchService.start(getApplication(), kw)
                 // v0.66.0：锁定单 PY 源 → 只搜它
                 if (locked != null) {
                     // v1.4.27 解缠④：PY 分组走搜书管线（组 key/组名同一份）。
@@ -461,6 +465,10 @@ class NovelSearchViewModel(app: Application) : AndroidViewModel(app) {
                 // 手动停止/复位（没开新轮）时才落 loading；旧轮晚到不压新轮，
                 // 新轮同步跑完 finally 也能关掉自己的 loading（见 searchSeq）。
                 if (mySeq == searchSeq) _loading.value = false
+                // v1.5.12：同轮次守卫——旧轮晚到不撤新轮的服务；本轮结束/取消/
+                // 离页（resetSearch→clearResults 取消本 Job）时撤掉前台服务，
+                // 通知与唤醒锁随 onDestroy 释放。
+                if (mySeq == searchSeq) NovelSearchService.stop(getApplication())
             }
         }
     }

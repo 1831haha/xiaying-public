@@ -96,5 +96,10 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <!-- v1.5.12：搜书前台服务——息屏跑完全部书源（dataSync；API 34+ 最长 6 小时，本轮最长约 80 分钟） -->
+        <service
+            android:name=".data.novel.NovelSearchService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
     </application>
 </manifest>

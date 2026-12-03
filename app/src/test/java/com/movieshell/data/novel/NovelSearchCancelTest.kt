@@ -261,6 +261,25 @@ class NovelSearchCancelTest {
         assertTrue("整轮应在单源 30 秒预算附近收尾，实际 ${ms}ms", ms in 29_000..40_000)
     }
 
+    /**
+     * v1.5.12：整轮不再设 120 秒封顶——1500ms 慢源也应完整跑完、结果照常发出，
+     * 未跑完为 0；单源 30 秒超时不变（慢源 1.5 秒远不到 30 秒，不超时）。
+     */
+    @Test
+    fun d4_searchAllFlowSlowSourceRunsToCompletion() = runBlocking {
+        modes["d4run"] = Mode.SLOW_1500MS
+        val slow = source("D4跑完慢源", "d4run")
+        val round = SearchRoundStats(1)
+        val (emitted, ms) = timed {
+            NovelSourceEngine.searchAllFlow(listOf(slow), "斗罗", round = round).toList()
+        }
+        assertEquals(listOf("D4跑完慢源"), emitted.map { it.source.name })
+        assertEquals(listOf("慢但会到的书"), emitted.single().books.map { it.title })
+        assertEquals(0, round.snapshot().aborted)
+        assertEquals(1, round.snapshot().ok)
+        assertTrue("慢源应完整跑完（约 1500ms），实际 ${ms}ms", ms >= 1_000)
+    }
+
     // ───────────────────────── D5 ─────────────────────────
 
     @Test
