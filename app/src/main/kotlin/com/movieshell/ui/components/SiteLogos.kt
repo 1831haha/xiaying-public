@@ -34,9 +34,31 @@ private val IMAGE_PATH_HINTS = listOf("images", "img/", "logo", "avatar", "icon"
  * 内置常见站源图标映射表：key 或 name（小写）→ 图标 URL。
  * v0.109.0：表可为空，图标资源后续攒，匹配框架先行。
  * 后续攒到图标时往这里加一行即可，key/name 优先用订阅里的 key。
+ * v1.5.13：19 张彩色版图标已传公开库 icons/ 文件夹，raw 链接验过 200。
+ * 注意：这里只加映射，绝不改源的 ext 字段。
  */
+private val ICON_BASE =
+    "https://raw.githubusercontent.com/1831haha/xiaying-public/fix-29444-player-single-surface/icons/"
 private val BUILTIN_ICONS: Map<String, String> = mapOf(
-    // 示例： "douban" to "https://example.com/icons/douban.png",
+    "51吃瓜" to "${ICON_BASE}media-generation-51chigua-color-0-77ab59a9-1753-46fc-b815-e0ccae76231b.webp",
+    "红果短剧" to "${ICON_BASE}media-generation-hongguo-color-0-e6ea92ad-b166-4ca5-a913-d10507cc1027.webp",
+    "哔哩哔哩" to "${ICON_BASE}media-generation-bilibili-color-0-7dd4a56f-b0cf-4c6d-87f8-831f9a824223.webp",
+    "帝果" to "${ICON_BASE}media-generation-diguo-color-0-617ab507-1ee7-49ad-9217-c0d78d7782ad.webp",
+    "黑料不打烊" to "${ICON_BASE}media-generation-heiliao-color-0-c259e229-7748-49ce-a386-d1bfe9de9d46.webp",
+    "好色tv" to "${ICON_BASE}media-generation-haose-color-0-9781c673-8405-4118-b331-d93f42976784.webp",
+    "黄豆" to "${ICON_BASE}media-generation-huangdou-color-0-b2da19bb-d30a-4c38-994e-67ced8b3024a.webp",
+    "黄果短剧" to "${ICON_BASE}media-generation-huangguo-color-0-2f281c46-685c-457d-a1f9-16ab2d627a65.webp",
+    "三级片资源" to "${ICON_BASE}media-generation-sanji-color-0-6211e046-adf5-4904-8004-6a5f23e38caa.webp",
+    "野果" to "${ICON_BASE}media-generation-yeguo-color-0-d7136358-39e0-4f07-b8cf-3cb53f12e394.webp",
+    "肉视频" to "${ICON_BASE}media-generation-roushipin-color-0-42278d76-9995-41fc-8456-8af9024f2107.webp",
+    "蜜桃影视" to "${ICON_BASE}media-generation-mitao-color-0-f3d92f35-7c54-481f-a615-c44d19157172.webp",
+    "missav" to "${ICON_BASE}media-generation-missav-color-0-df8ea431-c2ed-48a9-be5c-d21cb7607774.webp",
+    "jable" to "${ICON_BASE}media-generation-jable-color-0-941524bd-e444-4aa2-83a5-a57965e0c983.webp",
+    "lissav" to "${ICON_BASE}media-generation-lissav-color-0-fa34a7a8-ba02-4548-b782-667352b7308d.webp",
+    "hanime1" to "${ICON_BASE}media-generation-hanime1-color-0-ba23f6f2-2819-4035-9c5b-991636eb99d7.webp",
+    "lissav国际版" to "${ICON_BASE}media-generation-lissav-intl-color-0-c1711cda-b82d-43b5-86c9-5b14f5f339a0.webp",
+    "missav第二版" to "${ICON_BASE}media-generation-missav2-color-0-f3497cea-a45a-4fcd-a9b0-06e3903f83a6.webp",
+    "剧末" to "${ICON_BASE}media-generation-jumo-color-0-be4a2784-c558-456a-a206-d97dd9717d76.webp",
 )
 
 /** 按 key/name（不区分大小写）查内置图标表。 */

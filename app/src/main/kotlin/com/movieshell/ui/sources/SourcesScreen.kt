@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -70,6 +71,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.movieshell.ui.components.TechDialog
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.Composable
@@ -137,6 +139,8 @@ import com.movieshell.ui.components.TechTextField
 import com.movieshell.ui.components.EmptyKind
 import com.movieshell.ui.components.EmptyState
 import com.movieshell.ui.components.V5SectionTitle
+import com.movieshell.ui.components.siteLogoUrl
+import com.movieshell.ui.home.SourceLogo
 import com.movieshell.ui.trash.TrashScreen
 import com.movieshell.ui.preview.openFileWithEditor
 import com.movieshell.ui.preview.previewKindDir
@@ -662,7 +666,14 @@ fun SourcesScreen(
     /** subUrl -> 是否正在解析 */
     val subParsing = remember { mutableStateMapOf<String, Boolean>() }
     /** subUrl -> 站点列表是否展开 */
-    val subExpanded = remember { mutableStateMapOf<String, Boolean>() }
+    // v1.5.13：rememberSaveable 逐卡记（Map<String, Boolean> 可存 Bundle），
+    // 旋转/进程重建后展开态不丢；一卡一键，不会一展开全展开。
+    val subExpanded = rememberSaveable(
+        saver = Saver<SnapshotStateMap<String, Boolean>, Map<String, Boolean>>(
+            save = { it.toMap() },
+            restore = { mutableStateMapOf<String, Boolean>().apply { putAll(it) } },
+        ),
+    ) { mutableStateMapOf<String, Boolean>() }
     /** 点播页当前源的完整 site key（"sub:…"），null=未设置 */
     var currentSubSiteKey by remember { mutableStateOf<String?>(null) }
 
@@ -1482,7 +1493,8 @@ fun SourcesScreen(
             columns = GridCells.Fixed(2),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            // v1.5.13：截图风短卡——纵向间距 8dp → 4dp；横向 8dp、横边距 16dp 不变。
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
         // ===== 订阅源 =====
@@ -1601,16 +1613,9 @@ fun SourcesScreen(
                     item(key = "card:$subUrl") {
                         SubscriptionGridCard(
                             entry = entry,
-                            subUrl = subUrl,
-                            probe = probe,
-                            probeTime = probeReport.time,
                             cache = subCaches[subUrl],
-                            refreshStatus = refreshStatus,
                             isParsing = subParsing[subUrl] == true,
-                            onToggle = { entry.enabled = it; toggleSubscription() },
-                            onRemove = { pendingDeleteSub = entry },
                             onExpand = { subExpanded[subUrl] = true },
-                            onEdit = { pendingEditSub = entry },
                         )
                     }
                 }
@@ -2771,6 +2776,14 @@ private fun KindBadge(kind: String) {    val (label, color) = when (kind) {
  * v0.104.0：订阅卡片共用信息区——名称 / 站点数 / 延迟·检测时间 / 刷新状态。
  * 颜色铁律：全部走主题色，禁止硬编码 Color.White。
  */
+/** v1.5.13：订阅卡个数行——收起卡与展开卡共用同一口径。 */
+private fun subSiteCountText(cache: SubCache?, isParsing: Boolean): String = when {
+    cache == null && isParsing -> "正在解析…"
+    cache == null -> "未解析"
+    cache.warehouses.isNotEmpty() -> "子仓 ${cache.warehouses.size} 个"
+    else -> "站点 ${cache.sites.size} 个"
+}
+
 @Composable
 private fun SubscriptionInfoLines(
     entry: SourceEntry,
@@ -2798,12 +2811,7 @@ private fun SubscriptionInfoLines(
         ProbeDot(probe)
     }
     Spacer(Modifier.height(6.dp))
-    val siteText = when {
-        cache == null && isParsing -> "正在解析…"
-        cache == null -> "未解析"
-        cache.warehouses.isNotEmpty() -> "子仓 ${cache.warehouses.size} 个"
-        else -> "站点 ${cache.sites.size} 个"
-    }
+    val siteText = subSiteCountText(cache, isParsing)
     Text(
         text = siteText,
         style = MaterialTheme.typography.bodySmall,
@@ -2953,47 +2961,49 @@ private fun SubscriptionActionRow(
     }
 }
 
+/** v1.5.13：订阅 2 列短卡（截图风）——64dp 高、左 44dp 图标 + 名/个数 + 右灰箭头；
+ * 开关/编辑/删除不在卡面，点整卡展开，操作行只在展开卡里出现。 */
 @Composable
 private fun SubscriptionGridCard(
     entry: SourceEntry,
-    subUrl: String,
-    probe: SourceProbe.Result?,
-    probeTime: Long,
     cache: SubCache?,
-    refreshStatus: SubRefreshStore.SubStatus?,
     isParsing: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onRemove: () -> Unit,
     onExpand: () -> Unit,
-    onEdit: () -> Unit,
 ) {
-    // v0.108.0：统一卡片高度 160dp，信息区裁剪、操作行底对齐，保证 2 列视觉对齐；整卡可点展开
-    RainbowRingCard(onClick = onExpand) {
-        Column(modifier = Modifier.height(160.dp).padding(12.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clipToBounds(),
-            ) {
-                SubscriptionInfoLines(
-                    entry = entry,
-                    probe = probe,
-                    probeTime = probeTime,
-                    cache = cache,
-                    refreshStatus = refreshStatus,
-                    isParsing = isParsing,
+    AppCard(onClick = onExpand) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp),
+        ) {
+            SourceLogo(
+                logoUrl = siteLogoUrl(entry.name, entry.name, null),
+                name = entry.name,
+                size = 44.dp,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subSiteCountText(cache, isParsing),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            SubscriptionActionRow(
-                enabled = entry.enabled,
-                onToggle = onToggle,
-                onEdit = onEdit,
-                onRemove = onRemove,
-                expandIcon = Icons.Filled.ExpandMore,
-                expandDescription = "展开站点",
-                onExpandCollapse = onExpand,
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = "展开站点",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp),
             )
         }
     }

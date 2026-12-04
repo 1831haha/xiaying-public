@@ -1567,7 +1567,7 @@ private fun SourceGridCard(item: PickerItem) {
  * v0.140.0：圆形改方形（12dp 圆角方块，与卡片圆角语言一致）。
  */
 @Composable
-private fun SourceLogo(logoUrl: String?, name: String, size: Dp) {
+internal fun SourceLogo(logoUrl: String?, name: String, size: Dp) {
     val brandColors = LocalBrandGradient.current
     // v0.105.0 口径：明度自适应，luminance>0.5 取深色 0xFF1A1408
     val onGradientColor =
