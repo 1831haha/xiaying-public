@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -1381,7 +1384,10 @@ private fun SourceCard2Col(item: PickerItem) {
 /**
  * v1.5.14：两列短卡——卡高 64dp、图标 44dp，源管理页同款短卡口径（效果图已点头）：
  * 左图标 + 名 +「类型 · 来源」小字，右边再挂一个类型小标签；当前源走品牌渐变描边。
- * 卡高定死 64dp：内边距上下各 10dp + 图标 44dp 正好顶满，不靠内容撑高。
+ * 卡高 64dp 起步：内边距上下各 10dp + 图标 44dp 正好顶满，不靠内容撑高。
+ * TA 复审 P2-1：Spacer(Modifier.padding) 本体 0dp、padding 两边各占一份，实际间隙是标称的 2 倍，
+ * 这里必须用 width() 写死间隙（8dp/4dp），否则卡片比效果图松一圈；P2-2：右侧标签加 72dp 上限防挤名；
+ * P3-1：heightIn(min) 代替 height，大字体缩放时卡片可长高、不裁副标题底边。
  */
 @Composable
 private fun SourceShortCard(item: PickerItem) {
@@ -1391,11 +1397,11 @@ private fun SourceShortCard(item: PickerItem) {
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         gradientRing = true,
         contentAlignment = Alignment.CenterStart,
-        modifier = Modifier.height(64.dp),
+        modifier = Modifier.heightIn(min = 64.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SourceLogo(logoUrl = item.logoUrl, name = item.name, size = 44.dp)
-            Spacer(Modifier.padding(8.dp))
+            Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.name,
@@ -1415,12 +1421,14 @@ private fun SourceShortCard(item: PickerItem) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.padding(4.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = kindLabel(item.kind),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 72.dp),
             )
         }
     }
