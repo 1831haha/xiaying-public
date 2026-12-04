@@ -127,6 +127,26 @@ private val BUILTIN_ICONS: Map<String, String> = mapOf(
     "豆比ai" to "${ICON_BASE}media-generation-doubi-color-0-d7e0aef9-a5db-4997-8f45-b567cfbc870c.webp",
     "毒蛇" to "${ICON_BASE}media-generation-dushe-color-0-b536d47f-c328-482a-abc4-eadb6420a169.webp",
     "独播库" to "${ICON_BASE}media-generation-duboku-color-0-b9972396-759a-4230-b46e-0120ee0347d1.webp",
+    // v1.5.13 第 4 批：本地 PY 源 19 张。
+    "枫叶4k" to "${ICON_BASE}media-generation-fengye4k-color-0-878a095b-2943-41bb-94b1-763519d9319b.webp",
+    "枫叶影院" to "${ICON_BASE}media-generation-fengyeyingyuan-color-0-90bed4b9-33c8-43eb-9aef-95d58321c454.webp",
+    "枫叶影院1" to "${ICON_BASE}media-generation-fengyeyingyuan1-color-0-4c7f867f-6d00-44a9-b62a-5740ee66dee7.webp",
+    "枫叶影院3" to "${ICON_BASE}media-generation-fengyeyingyuan3-color-0-d6cac11e-6970-4e0c-a335-ac809a1a7001.webp",
+    "福利天堂" to "${ICON_BASE}media-generation-fulitiantang-color-0-e224df06-0c4c-4609-b744-ce932d49f293.webp",
+    "高端视频" to "${ICON_BASE}media-generation-gaoduanshipin-color-0-04d92612-2fdb-48c7-bba0-642c5b101ab2.webp",
+    "共青春" to "${ICON_BASE}media-generation-gongqingchun-color-0-1f52d221-cc75-41ed-a197-42d6e7859529.webp",
+    "咕噜咕噜4k" to "${ICON_BASE}media-generation-gulugulu4k-color-0-de2ff8fb-3f2f-453b-84db-448b79aafd60.webp",
+    "瓜娃子" to "${ICON_BASE}media-generation-guawazi-color-0-fd4e2f12-24a0-4585-aa69-31b2ca7e1b8a.webp",
+    "瓜子" to "${ICON_BASE}media-generation-guazi-color-0-6e20e116-c2fa-4f7e-b641-46745253b6dd.webp",
+    "果鉴" to "${ICON_BASE}media-generation-guojian-color-0-e347cb97-16e5-423d-9fa2-edf90651b15b.webp",
+    "韩国色情电影" to "${ICON_BASE}media-generation-hanguoseqingdianying-color-0-1a1fbe9c-f47f-4584-a368-c3771c321527.webp",
+    "华数" to "${ICON_BASE}media-generation-huashu-color-0-60b2c66e-86b9-4b7d-9c54-3db889ba0eea.webp",
+    "即看" to "${ICON_BASE}media-generation-jikan-color-0-8883581d-11fb-48a8-8c6f-1cc8458f10ab.webp",
+    "今日看料" to "${ICON_BASE}media-generation-jinrikanliao-color-0-1b4bac68-d3a9-4849-b829-b2b57495ea04.webp",
+    "金牌影视" to "${ICON_BASE}media-generation-jinpaiyingshi-color-0-cbf15f3c-985e-4d36-aaa4-039345f2ad82.webp",
+    "九个区" to "${ICON_BASE}media-generation-jiugequ-color-0-00db64d1-a592-4f29-8f13-6193aaa64d18.webp",
+    "橘汁4k" to "${ICON_BASE}media-generation-juzhi4k-color-0-d662077b-7f5f-4a09-b927-fb3fec855e40.webp",
+    "橘汁视频" to "${ICON_BASE}media-generation-jujishipin-color-0-057adf07-ba20-45d1-809f-7acae8dbce04.webp",
 )
 
 /** 按 key/name（不区分大小写）查内置图标表。 */
