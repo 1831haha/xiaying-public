@@ -167,6 +167,26 @@ private val BUILTIN_ICONS: Map<String, String> = mapOf(
     "七色番" to "${ICON_BASE}media-generation-qisefan-color-0-53bf6844-2bd6-4dba-b496-bde542664d7a.webp",
     "七味[集]" to "${ICON_BASE}media-generation-qiweiji-color-0-4a050f3e-904a-406e-81e7-4eead3c7e388.webp",
     "企鹅" to "${ICON_BASE}media-generation-qie-color-0-3333abdd-3c36-4b48-8e2e-22659cae125f.webp",
+    // v1.5.13 第 6 批：本地 PY 源 19 张。
+    "热播" to "${ICON_BASE}media-generation-rebo-color-0-5d49512d-3d0d-4695-8359-58498087dad7.webp",
+    "日日撸" to "${ICON_BASE}media-generation-ririlu-color-0-46886f87-4a36-4396-91a1-28f5d521c8af.webp",
+    "丧尸片[恐]" to "${ICON_BASE}media-generation-sangshipian-color-0-56040d45-aa39-46d8-8092-39b7fdb96971.webp",
+    "山楂影视" to "${ICON_BASE}media-generation-shanzhayingshi-color-0-8d78d816-90cb-4763-9c47-ecd2c1cfc442.webp",
+    "搜狐" to "${ICON_BASE}media-generation-souhu-color-0-b60edb22-2840-4d5a-847d-60a8399321ac.webp",
+    "糖豆" to "${ICON_BASE}media-generation-tangdou-color-0-8aa18ef8-94b1-4082-a864-59c1171283f3.webp",
+    "歪比巴卜" to "${ICON_BASE}media-generation-waibibabu-color-0-0c984fc0-ddb1-4907-bc63-02c356b92c4e.webp",
+    "悟空影院" to "${ICON_BASE}media-generation-wukongyingyuan-color-0-3ae48c38-26c2-425e-85fd-5a95f53b6734.webp",
+    "西瓜影视" to "${ICON_BASE}media-generation-xiguayingshi-color-0-2332f0c8-a83f-4784-a1c8-face5d46a549.webp",
+    "稀饭动漫" to "${ICON_BASE}media-generation-xifandongman-color-0-c855e1ed-51c1-4ec3-94e3-6d21fcf0c157.webp",
+    "香蕉" to "${ICON_BASE}media-generation-xiangjiao-color-0-d2f621d2-8f7a-456a-a582-808a8db73761.webp",
+    "小皮影院" to "${ICON_BASE}media-generation-xiaopiyingyuan-color-0-118b56f2-1419-4015-a821-0afc70dc5a55.webp",
+    "新人专属" to "${ICON_BASE}media-generation-xinrenzhuanshu-color-0-3edfd560-4931-478c-a7c5-fb716dc4c280.webp",
+    "熊猫秒播" to "${ICON_BASE}media-generation-xiongmaomiaobo-color-0-42b5b8c6-9b8a-46bd-91fd-34514851a734.webp",
+    "央视频" to "${ICON_BASE}media-generation-yangshipin-color-0-09a642ef-549c-4ea3-9422-5e031d53d3dc.webp",
+    "央视网" to "${ICON_BASE}media-generation-yangshiwang-color-0-0abbef28-0548-4639-9382-f0973956edea.webp",
+    "夜色" to "${ICON_BASE}media-generation-yese-color-0-77018a11-a022-44c6-a929-24f0f9213a21.webp",
+    "影库" to "${ICON_BASE}media-generation-yingku-color-0-fdb008ec-a937-41d5-ad41-9bb34f7b904c.webp",
+    "影探4k" to "${ICON_BASE}media-generation-yingtan4k-color-0-15c24738-9fdf-4b81-a17f-c2513950062d.webp",
 )
 
 /** 按 key/name（不区分大小写）查内置图标表。 */
