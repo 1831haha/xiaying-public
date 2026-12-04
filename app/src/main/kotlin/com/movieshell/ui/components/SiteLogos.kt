@@ -87,6 +87,26 @@ private val BUILTIN_ICONS: Map<String, String> = mapOf(
     "黄果_v18" to "${ICON_BASE}media-generation-huangguo-color-0-2f281c46-685c-457d-a1f9-16ab2d627a65.webp",
     "黄果_v18 修改版" to "${ICON_BASE}media-generation-huangguo-color-0-2f281c46-685c-457d-a1f9-16ab2d627a65.webp",
     "apiv161351吸瓜动态版" to "${ICON_BASE}media-generation-51xiguadongtaiban-color-0-13dbd710-fcd3-402a-8afb-44e28fc7e4a1.webp",
+    // v1.5.13 第 2 批：本地 PY 源 19 张。
+    "[影]芒果tv" to "${ICON_BASE}media-generation-manggotv-color-0-3a79f7e5-286d-48a3-b1e1-c9e17b113c2c.webp",
+    "_bridge" to "${ICON_BASE}media-generation-bridge-color-0-5fb88a92-55fd-4433-a55f-d31d3498431f.webp",
+    "abts" to "${ICON_BASE}media-generation-abts-color-0-8d4f6509-4bad-431d-83ea-25bbbe46153a.webp",
+    "apiv323推特app" to "${ICON_BASE}media-generation-apiv323tuiteapp-color-0-48181810-7d71-470c-b385-f810e89eb095.webp",
+    "appfei" to "${ICON_BASE}media-generation-appfei-color-0-77d0b5c0-2839-4ffe-8ac4-8cd262f966ec.webp",
+    "appfox" to "${ICON_BASE}media-generation-appfox-color-0-4ee4a87c-3c64-4232-84fd-15137bfd9ed0.webp",
+    "btsow_spider" to "${ICON_BASE}media-generation-btsow-spider-color-0-c2515f97-ea88-4550-a72d-35c823f11e7c.webp",
+    "btsow_spider_poster" to "${ICON_BASE}media-generation-btsow-spider-poster-color-0-754766fe-ec42-45b0-a585-07d4a8e3cfa3.webp",
+    "dj舞曲" to "${ICON_BASE}media-generation-djwuqu-color-0-2e78e72e-4f75-4af0-a226-8a2e43b1516b.webp",
+    "gdtv" to "${ICON_BASE}media-generation-gdtv-color-0-d5c40d0f-3104-42eb-be28-bb942b777ecc.webp",
+    "gogogo" to "${ICON_BASE}media-generation-gogogo-color-0-f97ed4b5-2a5d-46b4-a425-497de4150eb4.webp",
+    "guojian" to "${ICON_BASE}media-generation-guojian-color-0-01674c8e-6179-4a7d-adeb-0b14f200efd3.webp",
+    "juok" to "${ICON_BASE}media-generation-juok-color-0-64e5e378-0bd1-4ff5-9a9a-18a875a7d623.webp",
+    "jz" to "${ICON_BASE}media-generation-jz-color-0-86b3e94d-85a5-4fcb-8e94-ab5e7d2d5e28.webp",
+    "nfzr" to "${ICON_BASE}media-generation-nfzr-color-0-5db67f97-0c17-4085-a034-47b38b6cb325.webp",
+    "oppabiz" to "${ICON_BASE}media-generation-oppabiz-color-0-c8e9cfbc-da09-49b6-85f1-12b659745933.webp",
+    "pandalive" to "${ICON_BASE}media-generation-pandalive-color-0-f34fff1f-1413-4f52-b772-a4bfd2078732.webp",
+    "py_javguru" to "${ICON_BASE}media-generation-py-javguru-color-0-be9c2082-9052-45c7-9078-afec42f6841c.webp",
+    "qkw" to "${ICON_BASE}media-generation-qkw-color-0-6effb459-456d-47d6-9685-e40d17bb8c65.webp",
 )
 
 /** 按 key/name（不区分大小写）查内置图标表。 */
