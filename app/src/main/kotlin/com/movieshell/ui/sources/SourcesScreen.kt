@@ -1585,9 +1585,10 @@ fun SourcesScreen(
             visibleSubs.forEach { entry ->
                 val subUrl = entry.detail
                 val expanded = subExpanded[subUrl] == true
-                val probe = probeResultView[SourceProbeStore.probeKey("sub", subUrl)]
-                val refreshStatus = SubRefreshStore.statusOf(context, subUrl)
                 if (expanded) {
+                    // v1.5.13：探活只在展开态算，收起卡不用，滚动时不白查。
+                    val probe = probeResultView[SourceProbeStore.probeKey("sub", subUrl)]
+                    val refreshStatus = SubRefreshStore.statusOf(context, subUrl)
                     item(span = { GridItemSpan(maxLineSpan) }, key = "exp:$subUrl") {
                         SubscriptionExpandedCard(
                             entry = entry,

@@ -34,11 +34,11 @@ private val IMAGE_PATH_HINTS = listOf("images", "img/", "logo", "avatar", "icon"
  * 内置常见站源图标映射表：key 或 name（小写）→ 图标 URL。
  * v0.109.0：表可为空，图标资源后续攒，匹配框架先行。
  * 后续攒到图标时往这里加一行即可，key/name 优先用订阅里的 key。
- * v1.5.13：19 张彩色版图标已传公开库 icons/ 文件夹，raw 链接验过 200。
+ * v1.5.13：19 张彩色版图标打进包里 app/src/main/assets/icons/，不走网络
+ * （WorkBuddy P1：raw.githubusercontent 国内不稳，且链接里是临时分支名）。
  * 注意：这里只加映射，绝不改源的 ext 字段。
  */
-private val ICON_BASE =
-    "https://raw.githubusercontent.com/1831haha/xiaying-public/fix-29444-player-single-surface/icons/"
+private val ICON_BASE = "file:///android_asset/icons/"
 private val BUILTIN_ICONS: Map<String, String> = mapOf(
     "51吃瓜" to "${ICON_BASE}media-generation-51chigua-color-0-77ab59a9-1753-46fc-b815-e0ccae76231b.webp",
     "红果短剧" to "${ICON_BASE}media-generation-hongguo-color-0-e6ea92ad-b166-4ca5-a913-d10507cc1027.webp",
@@ -63,8 +63,8 @@ private val BUILTIN_ICONS: Map<String, String> = mapOf(
 
 /** 按 key/name（不区分大小写）查内置图标表。 */
 fun builtinSiteIconUrl(key: String, name: String): String? {
-    BUILTIN_ICONS[key.lowercase()]?.let { return it }
-    val n = name.lowercase()
+    BUILTIN_ICONS[key.trim().lowercase()]?.let { return it }
+    val n = name.trim().lowercase()
     if (n.isNotBlank()) BUILTIN_ICONS[n]?.let { return it }
     return null
 }
