@@ -107,6 +107,26 @@ private val BUILTIN_ICONS: Map<String, String> = mapOf(
     "pandalive" to "${ICON_BASE}media-generation-pandalive-color-0-f34fff1f-1413-4f52-b772-a4bfd2078732.webp",
     "py_javguru" to "${ICON_BASE}media-generation-py-javguru-color-0-be9c2082-9052-45c7-9078-afec42f6841c.webp",
     "qkw" to "${ICON_BASE}media-generation-qkw-color-0-6effb459-456d-47d6-9685-e40d17bb8c65.webp",
+    // v1.5.13 第 3 批：本地 PY 源 19 张。
+    "rrmj" to "${ICON_BASE}media-generation-rrmj-color-0-551f7002-bcab-442b-a31d-bdf34dce4f80.webp",
+    "subjav" to "${ICON_BASE}media-generation-subjav-color-0-9d033575-70ee-462a-8b5d-8c9f78ddc9ea.webp",
+    "uaa有声" to "${ICON_BASE}media-generation-uaayousheng-color-0-4b07218a-90e1-4caf-9232-d2725ad05e58.webp",
+    "xgroovy" to "${ICON_BASE}media-generation-xgroovy-color-0-6e6e1f11-0641-4487-978a-fa4cbbf0275f.webp",
+    "xl01" to "${ICON_BASE}media-generation-xl01-color-0-c89f471d-34eb-4f59-b255-2b0400ebaa6e.webp",
+    "youtube" to "${ICON_BASE}media-generation-youtube-color-0-976b5699-2b7d-4e48-be10-4ada17e00f39.webp",
+    "暗黑蜜桃" to "${ICON_BASE}media-generation-anheimitao-color-0-4b85c996-1f0b-4d5e-8b1a-07d4281335b6.webp",
+    "八零八" to "${ICON_BASE}media-generation-balingba-color-0-6f8f4371-998f-47e5-8c7a-8a0dc64b987c.webp",
+    "哔哩直播" to "${ICON_BASE}media-generation-bilizhibo-color-0-7b8450bf-29c3-49e4-9961-3b6b9448796d.webp",
+    "采集聚合" to "${ICON_BASE}media-generation-caijijuhe-color-0-226f8578-1021-4c0c-802e-a5a66462a41d.webp",
+    "达达兔" to "${ICON_BASE}media-generation-dadatu-color-0-a8d5e28f-8aab-44e3-9fc6-c56ea67d34bd.webp",
+    "大马猴" to "${ICON_BASE}media-generation-damahou-color-0-4e093b02-a90e-4497-8a89-46cc202c3999.webp",
+    "袋鼠影视" to "${ICON_BASE}media-generation-daishuyingshi-color-0-72607da1-a36c-4a49-9ef4-9527c3d6e35d.webp",
+    "电影人生" to "${ICON_BASE}media-generation-dianyingrensheng-color-0-88e759e3-a197-4c7f-a063-4b39c082d6f4.webp",
+    "懂片帝ai" to "${ICON_BASE}media-generation-dongpiandi-color-0-4ab8ff61-599b-4011-8868-973e061c5887.webp",
+    "抖音" to "${ICON_BASE}media-generation-douyin-color-0-7b926b3b-9ed8-4990-a582-7c9fe6129c05.webp",
+    "豆比ai" to "${ICON_BASE}media-generation-doubi-color-0-d7e0aef9-a5db-4997-8f45-b567cfbc870c.webp",
+    "毒蛇" to "${ICON_BASE}media-generation-dushe-color-0-b536d47f-c328-482a-abc4-eadb6420a169.webp",
+    "独播库" to "${ICON_BASE}media-generation-duboku-color-0-b9972396-759a-4230-b46e-0120ee0347d1.webp",
 )
 
 /** 按 key/name（不区分大小写）查内置图标表。 */
