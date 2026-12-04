@@ -574,14 +574,17 @@ fun SourcePickerSheet(
     // 0=截图式 2 列大卡（默认），1=原来 5 列小图标，2=列表。
     // v0.184.0：扩到 6 种，点一下依次换，长按直接打开选择菜单：
     // 0=2 列大卡，1=5 列图标，2=列表，3=1 列宽卡，4=3 列中卡，5=紧凑列表。
+    // v1.5.14：扩到 7 种，加 6=两列短卡（64dp，源管理页同款短卡口径，效果图已点头）；
+    // 编号只往后追加，旧的 0–5 不动，已存的持久化值不串位。
     // v0.188.0：布局选择走 HomeSettings 持久化（与首页布局同机制），
     // 关弹窗重开、进程重建都不再回默认大卡。
     val layoutMode by HomeSettings.pickerLayout.collectAsState()
     var showLayoutMenu by remember { mutableStateOf(false) }
-    val layoutNames = listOf("大卡", "图标", "列表", "宽卡", "中卡", "紧凑")
+    val layoutNames = listOf("大卡", "图标", "列表", "宽卡", "中卡", "紧凑", "短卡")
     val layoutIcons = listOf(
         Icons.Filled.GridView, Icons.Filled.GridView, Icons.Filled.List,
         Icons.Filled.List, Icons.Filled.GridView, Icons.Filled.List,
+        Icons.Filled.GridView,
     )
     // 搜索文本 × 类型筛选 × 压缩包筛选联动（先按来源过滤，再按类型/包/搜索过滤）
     // v1.1.11：搜索除显示名外也按底层文件名匹配（本地规则的 fileName），标题与文件名不一致时搜文件名仍能找到。
@@ -812,7 +815,7 @@ fun SourcePickerSheet(
                         .clip(RoundedCornerShape(50))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                         .combinedClickable(
-                            onClick = { HomeSettings.setPickerLayout(context, (layoutMode + 1) % 6) },
+                            onClick = { HomeSettings.setPickerLayout(context, (layoutMode + 1) % 7) },
                             onLongClick = { showLayoutMenu = true },
                         )
                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -974,9 +977,9 @@ fun SourcePickerSheet(
             }
         }
         // v0.182.0：三种排列，数据同一批（现在的源原样放进去），只换排法。
-        // v0.184.0：扩到 6 种，见 layoutNames。
-        // v1.1.25：悬浮窗是扁平胶囊行列表（不分组头、不分六种排列）；底部弹窗
-        // 沿用原来的六种排列，守卫照 HEAD 全挂回去。
+        // v0.184.0：扩到 6 种，见 layoutNames；v1.5.14：扩到 7 种，加 6 短卡。
+        // v1.1.25：悬浮窗是扁平胶囊行列表（不分组头、不分七种排列）；底部弹窗
+        // 沿用原来的七种排列，守卫照 HEAD 全挂回去。
         if (loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 // v1.4.30：整区加载圈改 E 双环 LoadingRing。
@@ -1113,6 +1116,31 @@ fun SourcePickerSheet(
                     }
                     items(group.items, key = { it.id }) { item ->
                         SourceGridCard(item = item)
+                    }
+                }
+            }
+        } else if (layoutMode == 6) {
+            // v1.5.14：两列短卡——64dp 卡高、8dp 间距，源管理页同款短卡口径；
+            // 组头照旧通栏，定位走 gridState，与大卡同一套。
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(
+                    start = V5.Gutter,
+                    end = V5.Gutter,
+                    bottom = 16.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+                    .sheetListScrollGuard { gridState.canScrollBackward },
+            ) {
+                groupedVisible.forEach { group ->
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        PickerGroupHeader(title = group.title)
+                    }
+                    items(group.items, key = { it.id }) { item ->
+                        SourceShortCard(item = item)
                     }
                 }
             }
@@ -1259,11 +1287,13 @@ private fun SourceCardFrame(
     contentPadding: PaddingValues,
     gradientRing: Boolean,
     contentAlignment: Alignment = Alignment.TopStart,
+    modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val brandColors = LocalBrandGradient.current
     Box(
         modifier = Modifier
+            .then(modifier)
             .then(
                 if (gradientRing && item.isCurrent) {
                     Modifier
@@ -1343,6 +1373,54 @@ private fun SourceCard2Col(item: PickerItem) {
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * v1.5.14：两列短卡——卡高 64dp、图标 44dp，源管理页同款短卡口径（效果图已点头）：
+ * 左图标 + 名 +「类型 · 来源」小字，右边再挂一个类型小标签；当前源走品牌渐变描边。
+ * 卡高定死 64dp：内边距上下各 10dp + 图标 44dp 正好顶满，不靠内容撑高。
+ */
+@Composable
+private fun SourceShortCard(item: PickerItem) {
+    SourceCardFrame(
+        item = item,
+        corner = 12.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        gradientRing = true,
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier.height(64.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SourceLogo(logoUrl = item.logoUrl, name = item.name, size = 44.dp)
+            Spacer(Modifier.padding(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (item.isCurrent) FontWeight.Bold else FontWeight.Normal,
+                    color = if (item.isCurrent) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.unsupportedReason
+                        ?: "${kindLabel(item.kind)} · ${originLabel(item.id)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.padding(4.dp))
+            Text(
+                text = kindLabel(item.kind),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }

@@ -54,6 +54,8 @@ object HomeSettings {
 
     // v0.188.0：换源器 6 种布局（0 大卡 1 图标 2 列表 3 宽卡 4 中卡 5 紧凑），
     // 与首页布局同机制持久化，关弹窗重开不再回默认大卡。
+    // v1.5.14：扩到 7 种，加 6 短卡（两列 64dp 短卡，源管理页同款口径）；
+    // 编号只往后追加，旧的 0–5 不动，已存的持久化值不串位。
     private val _pickerLayout = MutableStateFlow(0)
     val pickerLayout: StateFlow<Int> = _pickerLayout.asStateFlow()
 
@@ -71,14 +73,14 @@ object HomeSettings {
         _layout.value = runCatching { HomeLayout.valueOf(name!!) }
             .getOrDefault(HomeLayout.GRID_4)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        _pickerLayout.value = prefs.getInt(KEY_SOURCE_PICKER_LAYOUT, 0).coerceIn(0, 5)
+        _pickerLayout.value = prefs.getInt(KEY_SOURCE_PICKER_LAYOUT, 0).coerceIn(0, 6)
         _pickerMode.value = runCatching {
             PickerMode.valueOf(prefs.getString(KEY_PICKER_MODE, null)!!)
         }.getOrDefault(PickerMode.FLOAT)
     }
 
     fun setPickerLayout(context: Context, mode: Int) {
-        val clamped = mode.coerceIn(0, 5)
+        val clamped = mode.coerceIn(0, 6)
         _pickerLayout.value = clamped
         runCatching {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
