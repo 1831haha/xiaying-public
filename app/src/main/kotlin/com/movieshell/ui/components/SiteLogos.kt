@@ -187,6 +187,25 @@ private val BUILTIN_ICONS: Map<String, String> = mapOf(
     "夜色" to "${ICON_BASE}media-generation-yese-color-0-77018a11-a022-44c6-a929-24f0f9213a21.webp",
     "影库" to "${ICON_BASE}media-generation-yingku-color-0-fdb008ec-a937-41d5-ad41-9bb34f7b904c.webp",
     "影探4k" to "${ICON_BASE}media-generation-yingtan4k-color-0-15c24738-9fdf-4b81-a17f-c2513950062d.webp",
+    // v1.5.13 第 7 批（最后一批）：PY 源 8 张＋JS 源 10 张。
+    "油管新闻直播" to "${ICON_BASE}media-generation-youguanxinwenzhibo-color-0-6080cf17-b079-45e6-95a1-3ed1ecb46ba7.webp",
+    "源没有图标央视网" to "${ICON_BASE}media-generation-yuanmeiyoutubiaoyangshiwang-color-0-4bea7364-96f8-4ea2-bbef-e7925eb7fc39.webp",
+    "悦听" to "${ICON_BASE}media-generation-yueting-color-0-c695d1b6-43db-4707-a89d-093fa3fbe5ba.webp",
+    "粤漫" to "${ICON_BASE}media-generation-yueman-color-0-5a3b0be0-09d3-4855-bb67-718238b0bf86.webp",
+    "中文x直播" to "${ICON_BASE}media-generation-zhongwenxzhibo-color-0-207544b9-3495-43d3-984c-7f67d72f2acf.webp",
+    "周六影库" to "${ICON_BASE}media-generation-zhouliuyingku-color-0-ccb8ad9b-5d36-477b-9ac6-0b007da065ec.webp",
+    "猪猪网" to "${ICON_BASE}media-generation-zhuzhuwang-color-0-1b45cf97-5ce0-4048-baed-a283d7646e4f.webp",
+    "资源管理" to "${ICON_BASE}media-generation-ziyuanguanli-color-0-f3698917-a121-43b0-816d-3820cc6a6d57.webp",
+    "hdmoli" to "${ICON_BASE}media-generation-hdmoli-color-0-74c86810-52bf-4b00-945a-a7b7ef0d7c58.webp",
+    "javbuzz[密]" to "${ICON_BASE}media-generation-javbuzz-color-0-dd3d546b-0132-494a-9a9d-083a8bcbff54.webp",
+    "one一个.webox" to "${ICON_BASE}media-generation-oneyigewebox-color-0-7a795892-7ca0-4446-9f34-2ff6d931f246.webp",
+    "sp002" to "${ICON_BASE}media-generation-sp002-color-0-1bc698cf-8b39-4deb-81be-fa73140b32ec.webp",
+    "百忙无果[官]" to "${ICON_BASE}media-generation-baimangwuguo-color-0-7398f1bf-9bac-4453-b829-e3dd73eb7964.webp",
+    "短剧聚合[短]" to "${ICON_BASE}media-generation-duanjujuhe-color-0-1730adfc-0860-46a0-9e8a-fead7b88c34a.webp",
+    "两个bt影视源第二版" to "${ICON_BASE}media-generation-lianggebtyingshiyuandierban-color-0-22a0023f-79e0-4df2-9e5a-6f9e07e28309.webp",
+    "密][vpn]pornhub" to "${ICON_BASE}media-generation-mipornhub-color-0-29758a89-aedc-4d4d-b6e8-3e3c105aba16.webp",
+    "腾讯视频" to "${ICON_BASE}media-generation-tengxunshipin-color-0-06b8ed74-e66a-430c-ab1e-55295d77ab66.webp",
+    "央视频cat" to "${ICON_BASE}media-generation-yangshipincat-color-0-79fd1c67-595c-4e5b-8b78-135083914909.webp",
 )
 
 /** 按 key/name（不区分大小写）查内置图标表。 */
