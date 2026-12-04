@@ -147,6 +147,26 @@ private val BUILTIN_ICONS: Map<String, String> = mapOf(
     "九个区" to "${ICON_BASE}media-generation-jiugequ-color-0-00db64d1-a592-4f29-8f13-6193aaa64d18.webp",
     "橘汁4k" to "${ICON_BASE}media-generation-juzhi4k-color-0-d662077b-7f5f-4a09-b927-fb3fec855e40.webp",
     "橘汁视频" to "${ICON_BASE}media-generation-jujishipin-color-0-057adf07-ba20-45d1-809f-7acae8dbce04.webp",
+    // v1.5.13 第 5 批：本地 PY 源 19 张。
+    "剧爸爸" to "${ICON_BASE}media-generation-jubaba-color-0-77bf3ec8-ece1-4c37-af47-bc7d13f06079.webp",
+    "剧迷" to "${ICON_BASE}media-generation-jumi-color-0-c81f7d18-1dbf-44c4-9c12-7b351800fe98.webp",
+    "剧下饭" to "${ICON_BASE}media-generation-juxiafan-color-0-01ea9fc3-8bd9-43d1-8e48-8cc6759d3d0a.webp",
+    "剧下饭4k" to "${ICON_BASE}media-generation-juxiafan4k-color-0-7454fcca-3791-455f-860d-dc39ce3efb2d.webp",
+    "聚合短剧" to "${ICON_BASE}media-generation-juheduanju-color-0-9ff9019d-e8a6-4aed-b0b3-ff042446a1c1.webp",
+    "聚合短剧(2)" to "${ICON_BASE}media-generation-juheduanju2-color-0-41b0ce46-5804-44c3-97b3-1371494b2939.webp",
+    "聚合直播" to "${ICON_BASE}media-generation-juhezhibo-color-0-c036e906-2443-412c-bd6a-630e1c03abc2.webp",
+    "咖啡直播" to "${ICON_BASE}media-generation-kafeizhibo-color-0-b522f7ca-1f49-4e1d-ac7a-425996c05dda.webp",
+    "可可" to "${ICON_BASE}media-generation-keke-color-0-a57afddd-7016-481e-b2b6-bd770e549ce2.webp",
+    "酷我" to "${ICON_BASE}media-generation-kuwo-color-0-de50d520-240b-4c67-a7d3-f9db454f06cc.webp",
+    "榴莲视频" to "${ICON_BASE}media-generation-liulianshipin-color-0-40d00a21-c80a-4c0f-ba5f-e0b6fd964311.webp",
+    "猫咪av" to "${ICON_BASE}media-generation-maomiav-color-0-4f2dda5f-6205-4dd8-aace-04f30c315599.webp",
+    "美剧天堂" to "${ICON_BASE}media-generation-meijutiantang-color-0-217acce4-a5e3-4f4f-8d4b-6dc86e54312d.webp",
+    "奈飞" to "${ICON_BASE}media-generation-naifei-color-0-f1332eeb-438d-41c3-8788-aeb155f2517f.webp",
+    "农民影视" to "${ICON_BASE}media-generation-nongminyingshi-color-0-e0ee0c90-a47e-4aa8-b453-0527f846e970.webp",
+    "皮狗dj站" to "${ICON_BASE}media-generation-pigoudjzhan-color-0-b1535399-9099-4a03-b0d1-31eff52b8622.webp",
+    "七色番" to "${ICON_BASE}media-generation-qisefan-color-0-53bf6844-2bd6-4dba-b496-bde542664d7a.webp",
+    "七味[集]" to "${ICON_BASE}media-generation-qiweiji-color-0-4a050f3e-904a-406e-81e7-4eead3c7e388.webp",
+    "企鹅" to "${ICON_BASE}media-generation-qie-color-0-3333abdd-3c36-4b48-8e2e-22659cae125f.webp",
 )
 
 /** 按 key/name（不区分大小写）查内置图标表。 */
