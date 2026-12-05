@@ -27,7 +27,18 @@ import kotlinx.coroutines.sync.withLock
  * - categoryContent(tid,pg,filter,extend) -> {"page":n,"pagecount":n,"list":[...],"total":n}
  * - detailContent(ids)       -> {"list":[{vod_id,vod_name,vod_pic,vod_content,vod_actor,
  *                                vod_director,vod_play_from,vod_play_url,...}]}
+ *   v1.5.15：壳子传参只认一个名字会炸一批规则——桥按签名过滤 kwargs，
+ *   规则写 `detailContent(self, array)`（TVBox/hipy 标准名）时壳子只传 ids
+ *   会被整包滤掉、报 missing 'array'（2026-12-05 玩偶/花卷 8 个源全灭）。
+ *   所以详情一次传全套别名 {"ids":[...],"array":[...],"did":[...],"id":...}，
+ *   桥只留规则签名接受的那个，多传的不会进函数、不报错。
+ *   全仓扫过的详情参数名：ids（主流）、array（427 处）、did（132 处，取 [0]）。
  * - playerContent(flag,id,vipFlags) -> {"url":..,"parse":0/1,"header":{..}}
+ *   v1.5.15 同理：规则写 play_id（本包 8 个源）或 pid（红果旧案）时，
+ *   只传 id 会被滤掉、报 missing 'play_id'/'pid'；一次传
+ *   {"flag","id","play_id","pid","ids","vipFlags","vipflags"}，桥按签名过滤。
+ *   全仓扫过的播放参数名：id（主流）、pid（150 处）、ids（82 处，规则自解 list/str）、
+ *   vipflags 小写（155 处，无默认值、不传即 TypeError）。
  * - searchContent(key,quick,pg) -> {"list":[...]}
  *
  * v0.27.1：部分规则把 vod_id 打包成 `tid@@标题@@图片@@作者`，解析时拆出标题/图片做回退；
@@ -209,10 +220,10 @@ class PyApi(private val engine: PyEngine = ChaquopyEngine) {
         ).map { it.toVod() }
     }
 
-    /** 详情。 */
+    /** 详情。v1.5.15：一次传全套别名（见文件头注释），桥按签名过滤。 */
     suspend fun detail(rulePath: String, vodId: String): VodDetail = runCatching {
         val first = dataList(
-            engine.invoke(rulePath, "detailContent", """{"ids":[${vodId.q()}]}""")
+            engine.invoke(rulePath, "detailContent", """{"ids":[${vodId.q()}],"array":[${vodId.q()}],"did":[${vodId.q()}],"id":${vodId.q()}}""")
         ).firstOrNull() ?: return VodDetail(vodId = vodId)
         first.toVodDetail()
     }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it } // v0.294.5：取消透出
@@ -246,7 +257,7 @@ class PyApi(private val engine: PyEngine = ChaquopyEngine) {
             val data = envelope(
                 engine.invoke(
                     rulePath, "playerContent",
-                    """{"flag":${flag.q()},"id":${id.q()},"vipFlags":$vf}"""
+                    """{"flag":${flag.q()},"id":${id.q()},"play_id":${id.q()},"pid":${id.q()},"ids":[${id.q()}],"vipFlags":$vf,"vipflags":$vf}"""
                 )
             ) ?: return RawPlay()
             val url = data.optString("url")
